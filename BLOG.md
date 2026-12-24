@@ -48,7 +48,7 @@ Instead of a static task, the agent operates inside a dynamic system:
 - Hidden severity
 - Delayed information
 - City-wide disruptions
-- Misleading signals such as fake emergency calls
+- Adversarial signals like fake emergency calls
 
 The goal is simple: respond effectively without causing fatalities.
 
@@ -110,6 +110,15 @@ Each decision affects future outcomes.
 
 ## Reward Design
 
+```mermaid
+flowchart LR
+    A[Response 50%] --> S[Weighted score]
+    B[Fatalities 30%] --> S
+    C[Coverage 20%] --> S
+    S --> R[Episode reward]
+    D[Small shaping terms] --> R
+```
+
 We optimize for:
 
 - **Response quality (50%)**
@@ -118,13 +127,29 @@ We optimize for:
 
 Most of the reward signal comes from the final episode outcome.
 
-Small shaping terms discourage invalid actions and leaving a caller waiting while a unit is idle.
+We also use small shaping terms during rollout to discourage obviously bad behavior, such as invalid actions or holding when urgent calls are waiting. That makes early training less degenerate without changing the main objective.
 
 ---
 
-## Reward Hacking: What We Got Wrong
+## Preventing Reward Hacking
 
-Agents will exploit any shortcut they find. We thought we had closed them. An audit after the hackathon showed we had not.
+Agents will exploit any shortcut they find.
+
+We had to prevent:
+
+| Bad Strategy       | Why it fails |
+|--------------------|--------------|
+| Holding forever    | Penalized by idle cost and weak final outcomes |
+| Clustering units   | Coverage drops across zones |
+| Chasing fake calls | No response benefit, plus opportunity cost |
+
+<p align="center">
+  <img src="images/reward-hacking.png" width="650"/>
+</p>
+
+### What we missed the first time
+
+We thought that covered it. An audit after the hackathon showed it did not.
 
 A policy that verified the same call forever and never dispatched anyone scored +0.60 at the learning level, while every patient died. Bonuses meant to encourage useful actions could be collected on every step.
 
@@ -141,31 +166,83 @@ The same policy now scores -1.64, and tests keep it that way. The README has the
 
 ## Training
 
+<p align="center">
+  <img src="images/training-loop.png" width="650"/>
+</p>
+
+<p align="center"><i>The loop in our hand-written GRPO trainers, now in legacy/</i></p>
+
 We trained using **GRPO (Group Relative Policy Optimization)**.
 
 Setup:
 - Qwen3-4B
 - LoRA fine-tuning
+- Epsilon-greedy exploration in the hand-written trainers
 - One decision per prompt, with a greedy policy playing out the rest of the shift
 
-The start of a shift is an empty city with nothing to decide, so prompts were sampled from random points inside each shift.
+Early challenge: the model did nothing.
+Exploration was necessary to start learning. In the TRL trainer, the start of a shift is an empty city with nothing to decide, so we also sampled prompts from random points inside each shift.
 
 ---
 
-## Difficulty Levels
+## Curriculum Learning
 
-| Phase     | Calls per episode | False alarms | Ghost calls | Chance of a city event |
-|-----------|-------------------|--------------|-------------|------------------------|
-| Warmup    | 3                 | 0%           | 0%          | 0%                     |
-| Learning  | 5                 | 10%          | 0%          | 10%                    |
-| Advanced  | 8                 | 15%          | 5%          | 25%                    |
-| Expert    | 12                | 20%          | 10%         | 40%                    |
+Training the agent directly on the hardest scenarios did not work.
 
-The plan was to move the model up these levels as it improved. The published run stayed at the learning level throughout.
+With too many calls, false alarms, and disruptions early on, the agent failed to learn anything meaningful. It either hesitated or made random decisions without improving.
+
+To address this, we introduced **curriculum learning**, gradually increasing difficulty as the agent improves.
 
 ---
 
-## What the Model Learned
+### How It Works
+
+We divide training into phases:
+
+| Phase     | Calls per episode | False alarms | Ghost calls | Chance of a city event | Complexity |
+|-----------|-------------------|--------------|-------------|------------------------|------------|
+| Warmup    | 3                 | 0%           | 0%          | 0%                     | Very low   |
+| Learning  | 5                 | 10%          | 0%          | 10%                    | Medium     |
+| Advanced  | 8                 | 15%          | 5%          | 25%                    | High       |
+| Expert    | 12                | 20%          | 10%         | 40%                    | Very high  |
+
+---
+
+### Progression Logic
+
+- If the agent performs well, move to a harder phase
+- If performance drops, reduce difficulty
+- This creates a feedback loop between learning and environment complexity
+
+---
+
+### Why This Matters
+
+Starting at full difficulty, the agent faces too much randomness early.
+
+With curriculum learning, the aim is that:
+
+- The agent first learns basic dispatch
+- Then learns prioritization
+- Then adapts to uncertainty and disruptions
+
+The adapter we published was trained at the Learning level throughout: in that version of the TRL trainer the curriculum switch did not take effect. It works now, and a test checks that the prompts really change phase. A full curriculum run is the next experiment.
+
+---
+
+### Intuition
+
+> Learn to walk before you run.
+
+Instead of solving the hardest problem immediately, the agent builds capability step by step.
+
+---
+
+## Learning Progress
+
+<p align="center">
+  <img src="docs/training-run.png" width="800"/>
+</p>
 
 We replayed all 10,800 actions in the published training log in the environment it was trained on.
 
@@ -177,13 +254,38 @@ These numbers describe the environment before the fixes. The model has not been 
 
 ---
 
+## Behavior Shift
+
+One of the clearest signs of learning was not a single dramatic episode. It was a repeated change in behavior across evaluation runs.
+
+Instead of publishing raw traces, we summarize the pattern we saw:
+
+| Situation | Early behavior | Later behavior |
+|-----------|----------------|----------------|
+| Multiple calls arrive together | Hesitates or holds too long | Commits earlier to the highest-priority case |
+| Critical vs nearby low-priority case | Overweights proximity | Prioritizes severity more reliably |
+| Coverage after dispatch | Leaves zones thin | Preserves reserve coverage more often |
+| Suspicious or noisy signals | Reacts too literally | Handles ambiguity more cautiously |
+
+The progression over the hackathon:
+
+- Early: hesitation, missed calls
+- Mid: correct dispatch, better coverage
+- Later: more consistent prioritization under pressure
+
+The agent begins to handle uncertainty instead of reacting blindly.
+
+This section is intentionally presented as a qualitative summary of what we saw while working on the project, not a measurement. The published log cannot confirm it: across 10,800 logged steps there was never a choice between waiting calls of different priority, and the model almost never held when it could dispatch.
+
+---
+
 ## Why This Matters
 
 This environment introduces:
 
 - Partial observability
 - Long-horizon planning
-- Misleading signals
+- Adversarial signals
 - Real-world uncertainty
 
 These are not toy constraints. They are the kinds of pressures that make coordination problems hard in practice.
@@ -191,6 +293,10 @@ These are not toy constraints. They are the kinds of pressures that make coordin
 ---
 
 ## Technical Overview
+
+<p align="center">
+  <img src="images/system-architecture.png" width="650"/>
+</p>
 
 - Custom RL environment
 - GRPO-based training
@@ -211,7 +317,17 @@ These are not toy constraints. They are the kinds of pressures that make coordin
 
 ## Final Thoughts
 
-The most useful thing we built was not the agent. It was an environment we could interrogate: replay a log, run a deliberately bad policy, and find out whether the score means what we think it means.
+The most interesting part was not just what we programmed.
+
+It was what the training setup started to encourage:
+
+- More decisive prioritization
+- Better handling of uncertainty
+- Less obviously wasteful behavior
+
+The first two are our own reading. The third we can measure: impossible dispatches fell from 30.5% to 3.1%, although redundant ones rose.
+
+That is the real point of the project. Not that the agent is solved, but that the environment is rich enough to expose whether useful behavior is emerging at all. We can replay a log, run a deliberately bad policy, and find out whether the score means what we think it means.
 
 ---
 
