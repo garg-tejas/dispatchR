@@ -29,7 +29,7 @@ class DispatchRGRPOEnv:
         self._obs: Optional[Dict[str, Any]] = None
         self._episode_reward: Optional[float] = None
         self._events_log: list = []
-        self._parse_failures: int = 0  # Count of times _parse_action fell back to hold
+        self._parse_failures: int = 0
 
     def reset(self, **kwargs: Any) -> str:
         """Reset the environment and return the initial prompt string.
@@ -84,7 +84,7 @@ class DispatchRGRPOEnv:
         elif atype == "log":
             act_str = f'log:"{action.get("note","")[:20]}"'
         else:
-            act_str = "wait"
+            act_str = str(atype)
 
         # State snapshot
         active = env.call_generator.active_calls if hasattr(env, "call_generator") else []
@@ -152,12 +152,13 @@ class DispatchRGRPOEnv:
             stage(unit_id=0, location_node=5)
             verify(call_id=3)
 
-        Unknown or malformed text falls back to ``hold()``.
+        Malformed text becomes an ``unparseable`` action, which costs the
+        invalid-action penalty. (It used to become a free ``hold``.)
         """
         text = text.strip()
         if not text:
             self._parse_failures += 1
-            return {"action_type": "hold"}
+            return {"action_type": "unparseable"}
 
         # Prefer a final JSON action if one is present anywhere in the output.
         json_matches = re.findall(r"\{[^{}]*\}", text, flags=re.DOTALL)
@@ -225,9 +226,9 @@ class DispatchRGRPOEnv:
         if lower.startswith("request_mutual_aid") or lower.startswith("mutual_aid"):
             return {"action_type": "request_mutual_aid"}
 
-        # Fallback: hold
+        # Not an action. The environment scores it as invalid.
         self._parse_failures += 1
-        return {"action_type": "hold"}
+        return {"action_type": "unparseable"}
 
     def _format_prompt(self, obs: Dict[str, Any]) -> str:
         """Format observation into a prompt for the LLM.
@@ -352,7 +353,7 @@ class DispatchRGRPOEnv:
 
     @property
     def parse_failures(self) -> int:
-        """Number of parse failures in this episode (action fell back to hold)."""
+        """Number of parse failures in this episode ."""
         return self._parse_failures
 
     @property

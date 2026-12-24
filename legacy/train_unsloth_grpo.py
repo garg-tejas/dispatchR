@@ -4,20 +4,25 @@ Uses Unsloth's FastLanguageModel for optimized 4-bit kernels.
 The training loop mirrors train_grpo.py but swaps in Unsloth model loading.
 
 Usage (on Lightning AI L4):
-    python train_unsloth_grpo.py \
+    python legacy/train_unsloth_grpo.py \
         --model unsloth/Qwen3-4B-Thinking-2507-bnb-4bit \
         --episodes 200 \
         --batch-size 8 \
         --use-4bit
 
     # Or with a standard HF model (Unsloth will still optimize it):
-    python train_unsloth_grpo.py \
+    python legacy/train_unsloth_grpo.py \
         --model Qwen/Qwen3.5-2B-Instruct \
         --episodes 200 \
         --batch-size 8
 """
 
 from unsloth import FastLanguageModel
+
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 import argparse
 import copy

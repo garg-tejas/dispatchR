@@ -12,14 +12,15 @@ Architecture:
      then continues with greedy reference policy to episode end.
   5. Episode reward is returned — variance comes from model vs greedy.
 
-This creates non-zero reward variance within GRPO groups, enabling
-actual learning. The model learns to map ANY observation to a good
-action, not just the empty-city step-0 state.
+Each prompt is therefore a one-step decision scored by a full-episode return
+under a greedy continuation: one step of policy improvement over greedy, not
+end-to-end multi-step RL. The share of zero-variance groups, which give no
+gradient, is logged with every batch.
 
 Usage (HF Jobs, L40S):
     python train_trl_grpo.py \\
         --model Qwen/Qwen3-4B \\
-        --episodes 500 \\
+        --max-steps 500 \\
         --batch-size 8 \\
         --output-dir /data/outputs \\
         --push-to-hub \\
@@ -28,7 +29,7 @@ Usage (HF Jobs, L40S):
 Usage (local, debug):
     python train_trl_grpo.py \\
         --model Qwen/Qwen3-4B \\
-        --episodes 50 \\
+        --max-steps 50 \\
         --batch-size 4 \\
         --no-vllm \\
         --output-dir ./outputs/debug
@@ -37,6 +38,7 @@ Usage (local, debug):
 from __future__ import annotations
 
 import argparse
+import itertools
 import json
 import os
 import sys
@@ -53,7 +55,7 @@ from trl import GRPOConfig, GRPOTrainer
 
 # ── project imports ────────────────────────────────────────────────────────────
 sys.path.insert(0, str(Path(__file__).parent))
-from server.constants import CURRICULUM_PHASES, MAX_STEPS
+from server.constants import MAX_STEPS
 from server.grpo_env_wrapper import DispatchRGRPOEnv
 from server.prompt_utils import SYSTEM_PROMPT, build_chat_prompt, format_observation
 from server.greedy_policy import greedy_action
@@ -81,7 +83,7 @@ def build_seed_dataset(
     """Build a dataset of random-step observations from greedy trajectories.
 
     1. Ensure trajectory cache exists (builds it in parallel if missing).
-    2. Sample ``steps_per_seed`` random steps from each cached episode.
+    2. Sample ``steps_per_seed`` steps from each, half of them real decisions.
     3. Replay each episode to the sampled step, capture observation.
     4. Format observation as chat prompt.
 
@@ -103,8 +105,7 @@ def build_seed_dataset(
     Returns:
         HuggingFace Dataset with columns: seed, difficulty, step_idx, prompt.
     """
-    import numpy as np
-
+    rng = np.random.default_rng(base_seed)
     cache_path = ensure_cache_exists(
         cache_dir=cache_dir,
         n_seeds=n_seeds,
@@ -123,13 +124,18 @@ def build_seed_dataset(
         if n_steps <= 1:
             continue
 
-        upper = min(40, n_steps - 1)
+        upper = n_steps - 1
         if upper < 1:
             continue
 
-        # Vectorized sampling: choose K random step indices
-        k = min(steps_per_seed, upper)
-        sampled_indices = np.random.choice(np.arange(3, upper + 1), size=k, replace=False)
+        # Most steps have nothing to decide. Take up to half the samples from steps
+        # where greedy acted (a call was waiting and a unit was idle).
+        steps = np.arange(1, upper + 1)
+        acted = np.array([cached_steps[t]["action"]["action_type"] != "hold" for t in steps])
+        k = min(steps_per_seed, len(steps))
+        decisions = rng.permutation(steps[acted])[: (k + 1) // 2]
+        rest = rng.permutation(np.setdiff1d(steps, decisions))[: k - len(decisions)]
+        sampled_indices = {int(t) for t in (*decisions, *rest)}
 
         # Replay episode once, capturing observations at sampled steps
         env = DispatchRGRPOEnv(seed=seed, difficulty=diff)
@@ -297,99 +303,19 @@ def make_reward_fn(
                 )
                 traj_file.flush()
 
+        # TRL passes the completions of one prompt consecutively
+        for (seed, step), group in itertools.groupby(
+            zip(zip(seeds, step_indices), rewards), key=lambda pair: pair[0]
+        ):
+            reward_fn.recent.append([r for _, r in group])
         return rewards
 
+    reward_fn.recent = []  # reward groups since the last log call
     return reward_fn
 
 
 # ══════════════════════════════════════════════════════════════════════════════
-# 3.  CURRICULUM CALLBACK
-# ══════════════════════════════════════════════════════════════════════════════
-
-
-class CurriculumCallback:
-    """Update dataset difficulty mid-training based on reward threshold.
-
-    GRPOTrainer doesn't natively support mid-training dataset swaps, so
-    we track reward history ourselves and swap the trainer's dataset when
-    the escalation condition is met.
-    """
-
-    PHASES = ["warmup", "learning", "advanced", "expert"]
-
-    def __init__(
-        self,
-        trainer: GRPOTrainer,
-        tokenizer,
-        n_seeds: int,
-        phases: list[str] | None = None,
-        threshold: float = 0.65,
-        min_steps: int = 30,
-        window: int = 3,
-        cache_dir: str = "./trajectory_cache",
-        cache_workers: int = 8,
-        steps_per_seed: int = 5,
-    ):
-        self.trainer = trainer
-        self.tokenizer = tokenizer
-        self.n_seeds = n_seeds
-        self.phases = phases or self.PHASES
-        self.threshold = threshold
-        self.min_steps = min_steps
-        self.window = window
-        self.cache_dir = cache_dir
-        self.cache_workers = cache_workers
-        self.steps_per_seed = steps_per_seed
-
-        self.phase_idx = 0
-        self.steps_in_phase = 0
-        self.reward_buf: list[float] = []
-
-    @property
-    def current_phase(self) -> str:
-        return self.phases[self.phase_idx]
-
-    def on_batch_end(self, mean_reward: float) -> bool:
-        """Call after each batch. Returns True if phase escalated."""
-        self.steps_in_phase += 1
-        self.reward_buf.append(mean_reward)
-        if len(self.reward_buf) > self.window:
-            self.reward_buf.pop(0)
-
-        if (
-            self.phase_idx < len(self.phases) - 1
-            and self.steps_in_phase >= self.min_steps
-            and len(self.reward_buf) >= self.window
-            and (sum(self.reward_buf) / len(self.reward_buf))
-            >= self.threshold
-        ):
-            self.phase_idx += 1
-            self.steps_in_phase = 0
-            self.reward_buf = []
-
-            new_phase = self.phases[self.phase_idx]
-            print(
-                f"\n🎓 CURRICULUM → {new_phase} "
-                f"(reward avg >= {self.threshold})"
-            )
-
-            # Rebuild dataset with new difficulty and swap it in
-            new_dataset = build_seed_dataset(
-                n_seeds=self.n_seeds,
-                difficulty=new_phase,
-                tokenizer=self.tokenizer,
-                cache_dir=self.cache_dir,
-                cache_workers=self.cache_workers,
-                steps_per_seed=self.steps_per_seed,
-            )
-            self.trainer.train_dataset = new_dataset
-            return True
-
-        return False
-
-
-# ══════════════════════════════════════════════════════════════════════════════
-# 4.  MAIN
+# 3.  MAIN
 # ══════════════════════════════════════════════════════════════════════════════
 
 
@@ -406,7 +332,10 @@ def main():
             "On A100 80GB you have enough VRAM for 4B in BF16."
         ),
     )
-    parser.add_argument("--episodes", type=int, default=500)
+    parser.add_argument(
+        "--max-steps", "--episodes", dest="max_steps", type=int, default=500,
+        help="Optimizer steps to train for. (--episodes is the old name.)",
+    )
     parser.add_argument(
         "--batch-size",
         type=int,
@@ -435,8 +364,8 @@ def main():
     parser.add_argument(
         "--max-completion-length",
         type=int,
-        default=512,
-        help="Max tokens per action. 512 is safe for 48GB GPUs. Use 1024+ only on 80GB A100.",
+        default=256,
+        help="Max tokens per action.",
     )
     parser.add_argument("--learning-rate", type=float, default=5e-6)
     parser.add_argument("--lora-r", type=int, default=16)
@@ -446,17 +375,6 @@ def main():
         "--no-vllm",
         action="store_true",
         help="Disable vLLM (use HF generate instead). Slower but works anywhere.",
-    )
-    parser.add_argument(
-        "--curriculum",
-        action="store_true",
-        help="Enable curriculum learning (auto-escalate difficulty on reward threshold).",
-    )
-    parser.add_argument(
-        "--curriculum-threshold",
-        type=float,
-        default=0.65,
-        help="Mean reward threshold for curriculum escalation.",
     )
     parser.add_argument(
         "--trajectory-file",
@@ -558,6 +476,7 @@ def main():
 
     # ── GPU check + dynamic vLLM memory split ────────────────────────
     vllm_mem_util = 0.4  # default for A100 80GB
+    vram_gb = None
     if torch.cuda.is_available():
         gpu_name = torch.cuda.get_device_name(0)
         vram_gb = torch.cuda.get_device_properties(0).total_memory / 1e9
@@ -576,7 +495,7 @@ def main():
         print("No CUDA GPU found — training on CPU (very slow).")
 
     # Warn if token budget is too aggressive for the GPU
-    if vram_gb < 70 and args.max_completion_length > 512:
+    if vram_gb is not None and vram_gb < 70 and args.max_completion_length > 512:
         print(
             f"WARN: max_completion_length={args.max_completion_length} on {vram_gb:.0f}GB GPU "
             f"may OOM. Consider --max-completion-length 512 or --batch-size 4."
@@ -637,13 +556,6 @@ def main():
     # the empty-city step-0 state. Reward variance comes from model vs greedy.
 
     # ── GRPOConfig ────────────────────────────────────────────────────
-    # num_train_epochs is computed from episodes and batch_size.
-    # TRL steps = ceil(len(dataset) / batch_size) * epochs.
-    # We want approximately args.episodes gradient steps total.
-    # Since dataset cycles, set epochs so steps ≈ episodes.
-    steps_per_epoch = max(1, len(dataset) // args.batch_size)
-    target_epochs = max(1, args.episodes // steps_per_epoch)
-
     requested_num_generations = args.num_generations
     effective_num_generations = max(4, requested_num_generations)
     if effective_num_generations != requested_num_generations:
@@ -657,7 +569,7 @@ def main():
         output_dir=args.output_dir,
         run_name=f"dispatchr-{args.difficulty}",
         # ── generation ─────────────────────────────────────────────
-        max_completion_length=256,       # hardcoded: 1536 causes OOM on 48GB
+        max_completion_length=args.max_completion_length,
         num_generations=effective_num_generations,  # keep multiple completions per prompt for stable GRPO variance
         generation_batch_size=effective_num_generations,  # one GRPO group per vLLM pass by default
         use_vllm=not args.no_vllm,
@@ -666,11 +578,12 @@ def main():
         temperature=0.7,
         top_p=0.9,
         # ── training ───────────────────────────────────────────────
-        num_train_epochs=target_epochs,
+        max_steps=args.max_steps,
         per_device_train_batch_size=args.batch_size,  # honor CLI batch size (unique prompts per step)
         gradient_accumulation_steps=args.grad_accum,
         learning_rate=args.learning_rate,
-        bf16=True,  # A100 supports BF16 natively
+        bf16=torch.cuda.is_available(),
+        use_cpu=not torch.cuda.is_available(),
         fp16=False,
         optim="adamw_torch",
         weight_decay=0.01,
@@ -720,11 +633,7 @@ def main():
     print(f"  num_generations: {effective_num_generations}")
     print(f"  batch_size:      {args.batch_size}")
     print(f"  grad_accum:  {args.grad_accum}")
-    print(
-        f"  epochs:      {target_epochs}  "
-        f"(~{target_epochs * steps_per_epoch} steps)"
-    )
-    print(f"  bf16:        True")
+    print(f"  max_steps:   {args.max_steps}")
     print()
 
     trainer = GRPOTrainer(
@@ -744,83 +653,44 @@ def main():
         except Exception as e:
             print(f"[WARN] Could not create HF repo: {e}")
 
-    # ── Metrics logging + curriculum callback wiring ──────────────────
-    curriculum = None
+    # ── Metrics logging ──────────────────
     _batch_counter = 0
-    _metrics_history = []
-
-    if args.curriculum:
-        curriculum = CurriculumCallback(
-            trainer=trainer,
-            tokenizer=tokenizer,
-            n_seeds=args.n_seeds,
-            threshold=args.curriculum_threshold,
-            cache_dir=args.cache_dir,
-            cache_workers=args.cache_workers,
-            steps_per_seed=args.steps_per_seed,
-        )
-        print(
-            f"🎓 Curriculum enabled (threshold={args.curriculum_threshold})"
-        )
 
     # Monkey-patch the log method to intercept metrics
     _orig_log = trainer.log
 
-    _printed_log_keys = False
-
-    def _first_present(d: dict, keys: list[str]):
-        for k in keys:
-            if k in d and d[k] is not None:
-                return d[k]
-        return None
-
     def _log_with_metrics(logs, *_pos_args, **kw):
         _orig_log(logs, *_pos_args, **kw)
         nonlocal _batch_counter
-        nonlocal _printed_log_keys
         _batch_counter += 1
 
-        # TRL/HF can emit different metric key names across versions.
-        mean_reward = _first_present(
-            logs,
-            [
-                "reward",
-                "train/reward",
-                "rewards/mean",
-                "reward_mean",
-                "train/rewards/mean",
-                "objective/reward",
-            ],
-        )
-        loss = _first_present(logs, ["loss", "train/loss"])
-
-        if not _printed_log_keys and mean_reward is None:
-            print(f"[DEBUG] trainer.log keys: {sorted(logs.keys())}")
-            _printed_log_keys = True
+        # TRL adds its reward metrics inside trainer.log, so they are not in
+        # `logs` here. Take the reward from the reward function itself.
+        recent, reward_fn.recent[:] = reward_fn.recent[:], []
+        if not recent:  # e.g. the final summary, with no new rollouts
+            return
+        mean_reward = float(np.mean([r for group in recent for r in group]))
+        zero_variance = float(np.mean([np.ptp(group) < 1e-9 for group in recent]))
+        loss = logs.get("loss")
 
         # Print metrics
         if _batch_counter % args.log_every == 0:
-            r_str = f"{mean_reward:.4f}" if mean_reward is not None else "N/A"
             l_str = f"{loss:.4f}" if loss is not None else "N/A"
             print(
-                f"\n📊 BATCH {_batch_counter} | reward={r_str} | loss={l_str}"
+                f"\n📊 BATCH {_batch_counter} | reward={mean_reward:.4f} | zero-variance groups={zero_variance:.0%} | loss={l_str}"
             )
 
         # Save metrics to JSONL
         metric_row = {
             "batch": _batch_counter,
-            "reward": float(mean_reward) if mean_reward is not None else None,
+            "reward": mean_reward,
+            "zero_variance_groups": zero_variance,
             "loss": float(loss) if loss is not None else None,
         }
-        _metrics_history.append(metric_row)
 
         metrics_path = os.path.join(args.output_dir, "metrics.jsonl")
         with open(metrics_path, "a", encoding="utf-8") as f:
             f.write(json.dumps(metric_row) + "\n")
-
-        # Curriculum escalation check
-        if mean_reward is not None and curriculum is not None:
-            curriculum.on_batch_end(float(mean_reward))
 
         # Periodic model checkpoint save + HF Hub push
         if _batch_counter % args.save_every == 0:
@@ -845,7 +715,6 @@ def main():
     # ── Train ─────────────────────────────────────────────────────────
     print("=" * 60)
     print("DispatchR TRL GRPO Trainer")
-    print("  Version: 2026-04-26-random-step-cache")
     print("  Features: random-step-dataset | trajectory-cache | greedy-reference")
     print("=" * 60)
     trainer.train()

@@ -1,15 +1,15 @@
 #!/usr/bin/env python3
-"""Baseline evaluation for DispatchR using vLLM fast inference.
+"""Evaluate an LLM policy (base model or LoRA adapter) over full episodes with vLLM.
 
-Runs the base model (no training) through N episodes to establish
-a reward baseline. Uses vLLM for fast batched generation.
+Seeds start at 100000, the same held-out seeds eval.py uses, so the results can
+sit next to the scripted baselines.
 
 Usage:
-    python baseline_vllm.py \
+    python eval_llm.py \
         --model Qwen/Qwen3-4B \
         --episodes 50 \
         --batch-size 8 \
-        --max-completion-length 1536 \
+        --adapter path/or/hub-id-of-lora \
         --output baseline_results.json
 
 Output:
@@ -23,16 +23,18 @@ import argparse
 import json
 import os
 import time
-from typing import Dict, List
+from typing import Dict, List, Optional
 
 import numpy as np
 from transformers import AutoTokenizer
 
 try:
     from vllm import LLM, SamplingParams
+    from vllm.lora.request import LoRARequest
 except ImportError:
     LLM = None
     SamplingParams = None
+    LoRARequest = None
 
 from server.constants import MAX_STEPS
 from server.grpo_env_wrapper import DispatchRGRPOEnv
@@ -46,7 +48,8 @@ def run_baseline_batched(
     batch_size: int,
     max_completion_length: int,
     difficulty: str,
-    seed: int = 42,
+    seed: int = 100_000,
+    adapter: Optional[str] = None,
 ) -> Dict:
     """Run batched baseline episodes using vLLM.
 
@@ -63,6 +66,8 @@ def run_baseline_batched(
         temperature=0.7,
         top_p=0.9,
     )
+
+    lora = LoRARequest("policy", 1, adapter) if adapter else None
 
     num_batches = (episodes + batch_size - 1) // batch_size
 
@@ -94,7 +99,7 @@ def run_baseline_batched(
                 prompts.append(prompt)
 
             # Batched generation via vLLM
-            outputs = llm.generate(prompts, sampling_params)
+            outputs = llm.generate(prompts, sampling_params, lora_request=lora)
 
             # Step each env and update active list
             new_active = []
@@ -132,6 +137,9 @@ def run_baseline_batched(
                 "reward": float(reward),
                 "steps": len(batch_episodes[i]),
                 "parse_failures": envs[i].parse_failures,
+                "fatalities": envs[i].metrics["fatality_count"],
+                "response_minutes": envs[i].metrics["avg_response_time"],
+                "invalid_rate": envs[i].metrics["invalid_action_rate"],
             })
             print(f"  Episode {start_ep + i + 1}: reward={reward:.3f} | steps={len(batch_episodes[i])}")
 
@@ -142,7 +150,7 @@ def run_baseline_batched(
 
     return {
         "config": {
-            "model": llm.llm_engine.model_config.model,
+            "adapter": adapter,
             "episodes": episodes,
             "batch_size": batch_size,
             "max_completion_length": max_completion_length,
@@ -154,6 +162,13 @@ def run_baseline_batched(
             "std_reward": float(rewards_arr.std()),
             "min_reward": float(rewards_arr.min()),
             "max_reward": float(rewards_arr.max()),
+            **{
+                key: {
+                    "mean": float(np.mean([e[key] for e in episode_details])),
+                    "ci95": float(1.96 * np.std([e[key] for e in episode_details], ddof=1) / np.sqrt(episodes)),
+                }
+                for key in ("reward", "fatalities", "response_minutes", "invalid_rate")
+            },
             "median_reward": float(np.median(rewards_arr)),
             "total_actions": total_actions,
             "total_parse_failures": total_parse_failures,
@@ -173,7 +188,8 @@ def main():
                         help="Episodes to run in parallel")
     parser.add_argument("--max-completion-length", type=int, default=256)
     parser.add_argument("--difficulty", default="learning")
-    parser.add_argument("--seed", type=int, default=42)
+    parser.add_argument("--seed", type=int, default=100_000)
+    parser.add_argument("--adapter", help="LoRA adapter to evaluate on top of --model")
     parser.add_argument("--output", default="baseline_results.json")
     parser.add_argument("--gpu-memory-utilization", type=float, default=0.9,
                         help="vLLM GPU memory fraction (0.9 for inference-only)")
@@ -204,6 +220,7 @@ def main():
         gpu_memory_utilization=args.gpu_memory_utilization,
         max_model_len=4096,
         trust_remote_code=True,
+        enable_lora=bool(args.adapter),
     )
 
     # Run baseline
@@ -216,7 +233,9 @@ def main():
         max_completion_length=args.max_completion_length,
         difficulty=args.difficulty,
         seed=args.seed,
+        adapter=args.adapter,
     )
+    results["config"]["model"] = args.model
     elapsed = time.time() - t0
 
     # Print summary
@@ -228,6 +247,8 @@ def main():
     print(f"  Std reward:    {s['std_reward']:.4f}")
     print(f"  Min/Max:       {s['min_reward']:.4f} / {s['max_reward']:.4f}")
     print(f"  Median:        {s['median_reward']:.4f}")
+    print(f"  Deaths/episode: {s['fatalities']['mean']:.2f} ± {s['fatalities']['ci95']:.2f}")
+    print(f"  Invalid rate:  {s['invalid_rate']['mean']:.1%}")
     print(f"  Total actions: {s['total_actions']}")
     print(f"  Time:          {elapsed:.1f}s ({elapsed / args.episodes:.1f}s/episode)")
     print("\n  Action Distribution:")

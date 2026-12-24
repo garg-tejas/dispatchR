@@ -5,9 +5,14 @@ No vLLM required — batched transformers generation is fast enough for
 24 GB L4 and avoids the vLLM/training memory conflict entirely.
 
 Usage:
-    python train_grpo.py --model Qwen/Qwen3.5-2B --episodes 200 --batch-size 8
-    python train_grpo.py --model Qwen/Qwen3.5-2B --episodes 200 --batch-size 8 --use-4bit
+    python legacy/train_grpo.py --model Qwen/Qwen3.5-2B --episodes 200 --batch-size 8
+    python legacy/train_grpo.py --model Qwen/Qwen3.5-2B --episodes 200 --batch-size 8 --use-4bit
 """
+
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 import argparse
 import gc

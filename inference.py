@@ -3,7 +3,7 @@
 Uses the same prompt format and stepping logic as train_grpo.py.
 
 Usage:
-    python inference.py --model-path ./outputs/grpo/final --episodes 10 --difficulty expert
+    python inference.py --model-path ./outputs/trl_grpo/final --episodes 10 --difficulty expert
     python inference.py --model-path Qwen/Qwen3.5-2B --episodes 5 --difficulty learning
 
     # Before/after comparison (save trajectory with obs for city animation):
@@ -122,7 +122,7 @@ def main():
         "--difficulty", type=str, default="expert", help="Difficulty phase: warmup, learning, advanced, expert"
     )
     parser.add_argument(
-        "--max-new-tokens", type=int, default=1536, help="Max tokens per generation"
+        "--max-new-tokens", type=int, default=256, help="Max tokens per generation"
     )
     parser.add_argument(
         "--max-steps", type=int, default=80, help="Max steps per episode"
@@ -174,7 +174,7 @@ def main():
     results = []
 
     for ep in range(args.episodes):
-        env = DispatchRGRPOEnv(seed=42 + ep, difficulty=args.difficulty)
+        env = DispatchRGRPOEnv(seed=100_000 + ep, difficulty=args.difficulty)
         result = run_episode(
             env,
             model,

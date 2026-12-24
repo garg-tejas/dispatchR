@@ -110,7 +110,7 @@ def build_unsloth_cmd(args) -> str:
     if not args.no_curriculum:
         train_args.append("--curriculum")
 
-    train_cmd = "python train_unsloth_grpo.py " + " ".join(train_args)
+    train_cmd = "python legacy/train_unsloth_grpo.py " + " ".join(train_args)
     return _wrap_pipeline(args, train_cmd, "train_unsloth_grpo.py")
 
 
@@ -118,7 +118,7 @@ def build_trl_cmd(args) -> str:
     """Shell command for the TRL-native training script (L40S/A100)."""
     train_args = [
         f"--model {args.model_trl}",
-        f"--episodes {args.episodes}",
+        f"--max-steps {args.episodes}",
         f"--batch-size {args.batch_size}",
         f"--n-seeds {args.n_seeds}",
         f"--max-completion-length {args.max_completion_length}",
@@ -131,9 +131,6 @@ def build_trl_cmd(args) -> str:
         "--push-to-hub",
         f"--hub-model-id {args.hub_model_id}",
     ]
-    if not args.no_curriculum:
-        train_args.append("--curriculum")
-        train_args.append(f"--curriculum-threshold {args.curriculum_threshold}")
     if args.wandb_project:
         train_args.append(f"--wandb-project {args.wandb_project}")
         if args.wandb_entity:
@@ -162,7 +159,7 @@ def build_grpo_cmd(args) -> str:
     if not args.no_curriculum:
         train_args.append("--curriculum")
 
-    train_cmd = "python train_grpo.py " + " ".join(train_args)
+    train_cmd = "python legacy/train_grpo.py " + " ".join(train_args)
     return _wrap_pipeline(args, train_cmd, "train_grpo.py")
 
 
@@ -218,6 +215,7 @@ def _wrap_pipeline(args, train_cmd: str, script_name: str) -> str:
         "api.create_repo(repo_id=repo, repo_type='dataset', exist_ok=True); "
         "files = ["
         "  '/data/outputs/metrics.json',"
+        "  '/data/outputs/metrics.jsonl',"
         "  '/data/outputs/trajectory.jsonl',"
         "  '/data/outputs/before_inference.json',"
         "  '/data/outputs/after_inference.json',"
@@ -260,13 +258,14 @@ def main():
     parser.add_argument("--dry-run", action="store_true")
 
     # ── Training config ───────────────────────────────────────────────
-    parser.add_argument("--episodes",    type=int,   default=500)
+    parser.add_argument("--episodes",    type=int,   default=500,
+                        help="Optimizer steps for the TRL script; episodes for the legacy scripts.")
     parser.add_argument("--batch-size",  type=int,   default=8)
     parser.add_argument("--grad-accum",  type=int,   default=2,
                         help="Gradient accumulation steps (TRL script only).")
     parser.add_argument("--n-seeds",     type=int,   default=1000,
                         help="Dataset manifest size (TRL script only).")
-    parser.add_argument("--max-completion-length", type=int, default=512)
+    parser.add_argument("--max-completion-length", type=int, default=256)
     parser.add_argument(
         "--num-generations",
         type=int,
@@ -300,8 +299,8 @@ def main():
         default="Qwen/Qwen3-4B",
         help="Model for custom GRPO script. BF16 on L40S/A100.",
     )
-    parser.add_argument("--no-curriculum",  action="store_true")
-    parser.add_argument("--curriculum-threshold", type=float, default=0.65)
+    parser.add_argument("--no-curriculum",  action="store_true",
+                        help="Legacy scripts only.")
     parser.add_argument("--before-after",   action="store_true",
                         help="Run inference before and after training for comparison.")
 
@@ -333,8 +332,8 @@ def main():
     # ── Hub config ────────────────────────────────────────────────────
     parser.add_argument(
         "--hub-model-id",
-        default="ggtejas/dispatchr-grpo",
-        help="HF Hub repo to push checkpoints to.",
+        required=True,
+        help="HF Hub repo to push checkpoints to. Use a new one per run: concurrent runs overwrite each other.",
     )
     parser.add_argument(
         "--github-repo",
@@ -400,7 +399,6 @@ def main():
     print(f"  Timeout:      {args.timeout}")
     print(f"  Hub ID:       {args.hub_model_id}")
     print(f"  Runs dataset: https://huggingface.co/datasets/{args.hub_model_id}-runs")
-    print(f"  Curriculum:   {'yes' if not args.no_curriculum else 'no'}")
     print(f"  Before/After: {'yes' if args.before_after else 'no'}")
     print()
 
