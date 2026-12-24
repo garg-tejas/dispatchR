@@ -200,3 +200,26 @@ def test_prompt_shows_verify_result_events_and_unit_zero():
 def test_unknown_difficulty_is_rejected():
     with pytest.raises(ValueError):
         DispatcherEnvironment(seed=0).reset("nightmare")
+
+
+def test_bridge_collapse_reroutes_units_already_on_the_way():
+    env = quiet_env()
+    unit = env.units[1]
+    unit.location = 4
+    call = add_call(env, location=10)
+    env.step(dispatch(1, call))
+    assert unit.path_remaining == [5, 10]  # already driving 4 -> 5, then over the bridge
+    env.event_scheduler.apply_event(
+        "bridge_collapse", env.units, env.traffic_model, env.hospital_model, env.call_generator, env.city_graph
+    )
+    assert unit.path_remaining[0] == 5  # finishes the road it is on
+    assert unit.path_remaining == [5] + env.city_graph.path(5, 10)[1:]
+    assert unit.path_remaining != [5, 10]
+    hold(env, 40)
+    assert call["resolved"]
+
+
+def test_response_score_is_reported_after_the_episode():
+    env, _ = play(greedy_action, 3, "learning")
+    truth = env.get_ground_truth()
+    assert truth["response_score"] == env.last_result["response_score"]

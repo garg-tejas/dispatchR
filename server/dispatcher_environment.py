@@ -499,6 +499,8 @@ class DispatcherEnvironment:
             "fatality_count": sum(c["fatality"] for c in real),
             "calls_missed": sum(c["fatality"] and c["time_arrived"] is None for c in real),
             "avg_response_time": sum(waits) / len(waits) if waits else 0.0,
+            # Set once the episode has been scored
+            "response_score": self.last_result.get("response_score"),
             "coverage_score": self._coverage_total / max(1, self.step_count),
             "valid_action_rate": self._valid_action_count / total_actions,
             "invalid_action_rate": self._invalid_action_count / total_actions,

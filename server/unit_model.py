@@ -126,6 +126,19 @@ class Unit:
         self.current_call = new_call_id
         self.current_call_type = call_type
 
+    def replan(self, city_graph) -> None:
+        """Take the fastest route from here after roads changed.
+
+        A unit already on a road finishes it first, then turns.
+        """
+        if self.status != "en_route" or not self.path_remaining:
+            return
+        if self._edge_remaining > 0:
+            next_node = self.path_remaining[0]
+            self.path_remaining = [next_node] + city_graph.path(next_node, self.target_node)[1:]
+        else:
+            self.path_remaining = city_graph.path(self.location, self.target_node)[1:]
+
     def stage(self, target_node: int, path: List[int]) -> None:
         """Move unit to a pre-position location with no call attached."""
         self._set_route(target_node, path)
