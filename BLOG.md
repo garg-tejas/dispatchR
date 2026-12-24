@@ -48,7 +48,7 @@ Instead of a static task, the agent operates inside a dynamic system:
 - Hidden severity
 - Delayed information
 - City-wide disruptions
-- Adversarial signals like fake emergency calls
+- Misleading signals such as fake emergency calls
 
 The goal is simple: respond effectively without causing fatalities.
 
@@ -57,10 +57,10 @@ The goal is simple: respond effectively without causing fatalities.
 ## The Environment
 
 <p align="center">
-  <img src="images/city-map2.jpg" width="650"/>
+  <img src="docs/greedy-expert-episode.gif" width="650"/>
 </p>
 
-<p align="center"><i>20-node city divided into operational zones</i></p>
+<p align="center"><i>20-node city divided into operational zones. The greedy baseline plays one expert shift.</i></p>
 
 ### Why this is hard
 
@@ -99,7 +99,9 @@ The agent can:
 - **Reroute** in-flight units
 - **Stage** for coverage
 - **Verify** suspicious calls
+- **Divert** returning units
 - **Request support**
+- **Log** a note
 - **Hold**
 
 Each decision affects future outcomes.
@@ -107,10 +109,6 @@ Each decision affects future outcomes.
 ---
 
 ## Reward Design
-
-<p align="center">
-  <img src="images/reward-composition.png" width="500"/>
-</p>
 
 We optimize for:
 
@@ -120,143 +118,62 @@ We optimize for:
 
 Most of the reward signal comes from the final episode outcome.
 
-We also use small shaping terms during rollout to discourage obviously bad behavior, such as invalid actions or holding when urgent calls are waiting. That makes early training less degenerate without changing the main objective.
+Small shaping terms discourage invalid actions and leaving a caller waiting while a unit is idle.
 
 ---
 
-## Preventing Reward Hacking
+## Reward Hacking: What We Got Wrong
 
-Agents will exploit any shortcut they find.
+Agents will exploit any shortcut they find. We thought we had closed them. An audit after the hackathon showed we had not.
 
-We had to prevent:
+A policy that verified the same call forever and never dispatched anyone scored +0.60 at the learning level, while every patient died. Bonuses meant to encourage useful actions could be collected on every step.
 
-| Bad Strategy       | Why it fails |
-|--------------------|--------------|
-| Holding forever    | Penalized by idle cost and weak final outcomes |
-| Clustering units   | Coverage drops across zones |
-| Chasing fake calls | No response benefit, plus opportunity cost |
+| Exploit | Fix |
+|---------|-----|
+| Verifying the same call again and again | One verification per call, no bonus |
+| Sending more units to a call already handled | Counted as an invalid action |
+| Made-up action names | Counted as an invalid action |
+| Diverting a unit mid-call to "resolve" it remotely | Only units that have cleared a scene can divert |
 
-<p align="center">
-  <img src="images/reward-hacking.png" width="650"/>
-</p>
+The same policy now scores -1.64, and tests keep it that way. The README has the full before-and-after table.
 
 ---
 
 ## Training
-
-<p align="center">
-  <img src="images/training-loop.png" width="650"/>
-</p>
 
 We trained using **GRPO (Group Relative Policy Optimization)**.
 
 Setup:
 - Qwen3-4B
 - LoRA fine-tuning
-- Epsilon-greedy exploration
+- One decision per prompt, with a greedy policy playing out the rest of the shift
 
-Early challenge: the model did nothing.
-Exploration was necessary to start learning.
-
----
-
-## Curriculum Learning
-
-Training the agent directly on the hardest scenarios did not work.
-
-With too many calls, false alarms, and disruptions early on, the agent failed to learn anything meaningful. It either hesitated or made random decisions without improving.
-
-To address this, we introduced **curriculum learning**, gradually increasing difficulty as the agent improves.
+The start of a shift is an empty city with nothing to decide, so prompts were sampled from random points inside each shift.
 
 ---
 
-### How It Works
+## Difficulty Levels
 
-We divide training into phases:
+| Phase     | Calls per episode | False alarms | Ghost calls | Chance of a city event |
+|-----------|-------------------|--------------|-------------|------------------------|
+| Warmup    | 3                 | 0%           | 0%          | 0%                     |
+| Learning  | 5                 | 10%          | 0%          | 10%                    |
+| Advanced  | 8                 | 15%          | 5%          | 25%                    |
+| Expert    | 12                | 20%          | 10%         | 40%                    |
 
-| Phase     | Calls per Episode | False Alarms | Events     | Complexity |
-|-----------|-------------------|--------------|------------|------------|
-| Warmup    | Low (~3)          | 0%           | None       | Very low   |
-| Learning  | Moderate (~5)     | 10%          | Few        | Medium     |
-| Advanced  | High (~8)         | 15%          | Frequent   | High       |
-| Expert    | Very high (~12)   | 20%          | Aggressive | Very high  |
-
----
-
-### Progression Logic
-
-- If the agent performs well, move to a harder phase
-- If performance drops, reduce difficulty
-- This creates a feedback loop between learning and environment complexity
+The plan was to move the model up these levels as it improved. The published run stayed at the learning level throughout.
 
 ---
 
-### Why This Matters
+## What the Model Learned
 
-Without curriculum learning:
+We replayed all 10,800 actions in the published training log in the environment it was trained on.
 
-- The agent faces too much randomness early
-- Rewards remain near zero
-- No meaningful policy emerges
+- **It learned the rules.** Dispatches to busy units or missing calls fell from 30.5% of actions in the first tenth of the run to 3.1% in the last.
+- **It did not clearly learn better dispatching.** Mean reward went from 0.768 to 0.793, within noise.
+- **It picked up a bad habit.** Dispatches to calls that already had a unit rose from 38.9% to 68.7%. The old environment treated them as valid.
 
-With curriculum learning:
-
-- The agent first learns basic dispatch
-- Then learns prioritization
-- Then adapts to uncertainty and disruptions
-
----
-
-### Intuition
-
-> Learn to walk before you run.
-
-Instead of solving the hardest problem immediately, the agent builds capability step by step.
-
----
-
-<p align="center">
-  <img src="images/curicullum progress.png" width="650"/>
-</p>
-
-<p align="center"><i>Increasing environment complexity as the agent improves</i></p>
-
----
-
-## Learning Progress
-
-<p align="center">
-  <img src="images/reward-curve.png" width="650"/>
-</p>
-
-<p align="center">
-  <img src="images/loss-curve.png" width="650"/>
-</p>
-
-Training progression:
-
-- Early: hesitation, missed calls
-- Mid: correct dispatch, better coverage
-- Later: more consistent prioritization under pressure
-
-The agent begins to handle uncertainty instead of reacting blindly.
-
----
-
-## Behavior Shift
-
-One of the clearest signs of learning was not a single dramatic episode. It was a repeated change in behavior across evaluation runs.
-
-Instead of publishing raw traces, we summarize the pattern we saw:
-
-| Situation | Early behavior | Later behavior |
-|-----------|----------------|----------------|
-| Multiple calls arrive together | Hesitates or holds too long | Commits earlier to the highest-priority case |
-| Critical vs nearby low-priority case | Overweights proximity | Prioritizes severity more reliably |
-| Coverage after dispatch | Leaves zones thin | Preserves reserve coverage more often |
-| Suspicious or noisy signals | Reacts too literally | Handles ambiguity more cautiously |
-
-This section is intentionally presented as a qualitative summary rather than a verbatim log dump. The goal is to show the behavioral delta without exposing full internal traces or cluttering the write-up with raw rollout data.
+These numbers describe the environment before the fixes. The model has not been retrained since.
 
 ---
 
@@ -266,7 +183,7 @@ This environment introduces:
 
 - Partial observability
 - Long-horizon planning
-- Adversarial signals
+- Misleading signals
 - Real-world uncertainty
 
 These are not toy constraints. They are the kinds of pressures that make coordination problems hard in practice.
@@ -274,10 +191,6 @@ These are not toy constraints. They are the kinds of pressures that make coordin
 ---
 
 ## Technical Overview
-
-<p align="center">
-  <img src="images/system-architecture.png" width="650"/>
-</p>
 
 - Custom RL environment
 - GRPO-based training
@@ -288,6 +201,7 @@ These are not toy constraints. They are the kinds of pressures that make coordin
 
 ## What's Next
 
+- Retraining on the corrected environment and evaluating on held-out seeds
 - Stronger replay and analysis tooling on top of the existing episode export and visualization pipeline
 - Multi-agent coordination
 - Real-world data integration
@@ -297,15 +211,7 @@ These are not toy constraints. They are the kinds of pressures that make coordin
 
 ## Final Thoughts
 
-The most interesting part was not just what we programmed.
-
-It was what the training setup started to encourage:
-
-- More decisive prioritization
-- Better handling of uncertainty
-- Less obviously wasteful behavior
-
-That is the real point of the project. Not that the agent is solved, but that the environment is rich enough to expose whether useful behavior is emerging at all.
+The most useful thing we built was not the agent. It was an environment we could interrogate: replay a log, run a deliberately bad policy, and find out whether the score means what we think it means.
 
 ---
 
