@@ -5,7 +5,7 @@ Two input modes:
   episode.json  (from export_episode.py — richest data, recommended for demos)
     python visualize_env.py --input episode.json --output demo.mp4
 
-  trajectory.jsonl  (from train_unsloth_grpo.py / inference.py --trajectory-file)
+  trajectory.jsonl  (from inference.py --trajectory-file)
     python visualize_env.py --jsonl trajectory.jsonl --output demo.gif
     python visualize_env.py --jsonl trajectory.jsonl --episode 2 --output ep2.gif
 
@@ -129,11 +129,12 @@ class EpisodeRenderer:
         self.fps = fps
         self.frames_per_step = frames_per_step  # lower = faster render
         self.G = build_graph()
-        self.fig, self.ax = plt.subplots(figsize=(16, 10), dpi=120)
+        self.fig, self.ax = plt.subplots(figsize=(14.8, 11), dpi=120)
+        self.fig.subplots_adjust(left=0, right=1, bottom=0, top=1)
         self.fig.patch.set_facecolor("#0F172A")
         self.ax.set_facecolor("#0F172A")
-        self.ax.set_xlim(-2, 26)
-        self.ax.set_ylim(-4, 24)
+        self.ax.set_xlim(-1, 36)
+        self.ax.set_ylim(-3, 24.5)
         self.ax.axis("off")
 
         # Pre-compute unit trails
@@ -209,8 +210,8 @@ class EpisodeRenderer:
     def _draw_frame(self, frame):
         self.ax.clear()
         self.ax.set_facecolor("#0F172A")
-        self.ax.set_xlim(-2, 26)
-        self.ax.set_ylim(-4, 24)
+        self.ax.set_xlim(-1, 36)
+        self.ax.set_ylim(-3, 24.5)
         self.ax.axis("off")
 
         step_idx = frame // self.frames_per_step
@@ -227,7 +228,7 @@ class EpisodeRenderer:
             x0, y0 = node_pos(u)
             x1, y1 = node_pos(v)
             # Check if this edge is mentioned in traffic alerts (bridge collapse)
-            is_broken = any(f"{u}" in a and f"{v}" in a for a in state["traffic_alerts"])
+            is_broken = any(f"edge {u}-{v}:" in a or f"edge {v}-{u}:" in a for a in state["traffic_alerts"])
             if is_broken:
                 self.ax.plot([x0, x1], [y0, y1], color="#EF4444", linewidth=4, alpha=0.8, zorder=1)
                 self.ax.plot([x0, x1], [y0, y1], color="#0F172A", linewidth=2, alpha=1.0, zorder=1, linestyle="--")
@@ -308,23 +309,23 @@ class EpisodeRenderer:
             # Unit label
             self.ax.text(ux, uy, str(uid), ha="center", va="center", fontsize=8, color="black", fontweight="bold", zorder=6)
             # Call assignment indicator
-            if unit.get("current_call"):
+            if unit.get("current_call") is not None:
                 self.ax.plot([ux, ux + 0.5], [uy + 0.5, uy + 1.0], color="white", linewidth=1, alpha=0.7, zorder=4)
 
         # ── Zone labels ──
         zone_centers = {
-            "downtown": (3.5, 19),
-            "highway": (19.5, 19),
-            "hills": (3.5, 10),
-            "industrial": (19.5, 10),
-            "suburbs": (11.5, 2.5),
+            "downtown": (3.5, 21.2),
+            "highway": (19.5, 21.2),
+            "hills": (3.5, 13),
+            "industrial": (19.5, 13),
+            "suburbs": (11.5, 5),
         }
         for zone, (zx, zy) in zone_centers.items():
-            self.ax.text(zx, zy, ZONE_LABELS[zone], ha="center", va="center", fontsize=10, color=ZONE_COLORS[zone], alpha=0.4, fontweight="bold", zorder=0)
+            self.ax.text(zx, zy, ZONE_LABELS[zone], ha="center", va="center", fontsize=10, color=ZONE_COLORS[zone], alpha=0.9, fontweight="bold", zorder=0)
 
         # ── UI Overlay ──
         # Top bar background
-        rect = Rectangle((-2, 21.5), 28, 3, color="#1E293B", alpha=0.9, zorder=10)
+        rect = Rectangle((-1, 22.3), 37, 2.2, color="#1E293B", alpha=0.9, zorder=10)
         self.ax.add_patch(rect)
         # Title
         self.ax.text(1, 23.5, "DispatchR", ha="left", va="center", fontsize=16, color="white", fontweight="bold", zorder=11)
@@ -334,7 +335,7 @@ class EpisodeRenderer:
         reward = state["reward"]
         reward_text = f"{reward:.3f}" if reward is not None else "---"
         reward_color = "#22C55E" if reward and reward > 0.6 else "#F59E0B" if reward and reward > 0.3 else "#EF4444"
-        self.ax.text(22, 23.5, f"Reward: {reward_text}", ha="right", va="center", fontsize=14, color=reward_color, fontweight="bold", zorder=11)
+        self.ax.text(35, 23.5, f"Reward: {reward_text}", ha="right", va="center", fontsize=14, color=reward_color, fontweight="bold", zorder=11)
 
         # Active calls panel (right side)
         panel_x = 24
@@ -349,14 +350,14 @@ class EpisodeRenderer:
             self.ax.text(panel_x + 8, y, f"{elapsed}min ({tone})", ha="left", va="center", fontsize=7, color="#94A3B8", zorder=11)
 
         # Unit status panel (bottom left)
-        self.ax.text(1, -2.5, "UNITS", ha="left", va="center", fontsize=10, color="#06B6D4", fontweight="bold", zorder=11)
+        self.ax.text(24, 10.5, "UNITS", ha="left", va="center", fontsize=10, color="#06B6D4", fontweight="bold", zorder=11)
         for i, unit in enumerate(state["units"]):
-            y = -3.5 - i * 0.9
+            y = 9.4 - i * 0.9
             status = unit["status"]
             ucolor = UNIT_COLORS.get(status, "#FFFFFF")
-            call_info = f" -> Call {unit['current_call']}" if unit.get("current_call") else ""
-            self.ax.text(1, y, f"U{unit['unit_id']}: ", ha="left", va="center", fontsize=8, color="#94A3B8", zorder=11)
-            self.ax.text(3, y, f"{status.upper()}{call_info}", ha="left", va="center", fontsize=8, color=ucolor, zorder=11)
+            call_info = f" -> Call {unit['current_call']}" if unit.get("current_call") is not None else ""
+            self.ax.text(24, y, f"U{unit['unit_id']}: ", ha="left", va="center", fontsize=8, color="#94A3B8", zorder=11)
+            self.ax.text(25.5, y, f"{status.upper()}{call_info}", ha="left", va="center", fontsize=8, color=ucolor, zorder=11)
 
         # Recent events banner (center, ephemeral)
         events = state.get("recent_events", [])
@@ -365,13 +366,13 @@ class EpisodeRenderer:
             self.ax.text(12, -2, event_text, ha="center", va="center", fontsize=9, color="#F59E0B", alpha=0.8, zorder=11, style="italic")
 
         # Hospital status (bottom right)
-        self.ax.text(20, -2.5, "HOSPITALS", ha="left", va="center", fontsize=10, color="#EC4899", fontweight="bold", zorder=11)
+        self.ax.text(24, 1.2, "HOSPITALS", ha="left", va="center", fontsize=10, color="#EC4899", fontweight="bold", zorder=11)
         for i, h in enumerate(state.get("hospital_statuses", [])):
-            y = -3.5 - i * 0.9
+            y = 0.1 - i * 0.9
             status = h["reported_status"]
             hcolor = "#22C55E" if status == "accepting" else "#EF4444"
-            self.ax.text(20, y, f"H{h['hospital_id']}: ", ha="left", va="center", fontsize=8, color="#94A3B8", zorder=11)
-            self.ax.text(23, y, status.upper(), ha="left", va="center", fontsize=8, color=hcolor, zorder=11)
+            self.ax.text(24, y, f"H{h['hospital_id']}: ", ha="left", va="center", fontsize=8, color="#94A3B8", zorder=11)
+            self.ax.text(25.5, y, status.upper(), ha="left", va="center", fontsize=8, color=hcolor, zorder=11)
 
 
 # ───────────────────────────────────────────────────────────────
@@ -542,7 +543,7 @@ def main():
     src.add_argument("--input",
                      help="Episode JSON from export_episode.py (richest data)")
     src.add_argument("--jsonl",
-                     help="Trajectory JSONL from train_unsloth_grpo.py / inference.py")
+                     help="Trajectory JSONL from inference.py")
 
     parser.add_argument("--episode", type=int, default=0,
                         help="Episode index (--jsonl mode only, default: 0)")
@@ -604,7 +605,7 @@ def main():
         )
         from pathlib import Path
         Path(output).parent.mkdir(parents=True, exist_ok=True)
-        ani.save(output, writer=PillowWriter(fps=fps), dpi=100)
+        ani.save(output, writer=PillowWriter(fps=fps), dpi=60)
         print(f"Saved → {output}")
     else:
         renderer.render()

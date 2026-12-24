@@ -588,7 +588,7 @@ def main():
         optim="adamw_torch",
         weight_decay=0.01,
         max_grad_norm=1.0,
-        warmup_ratio=0.05,
+        warmup_steps=max(1, args.max_steps // 20),
         lr_scheduler_type="cosine",
         gradient_checkpointing=True,  # required to fit colocated vLLM + training on 1 GPU
         gradient_checkpointing_kwargs={"use_reentrant": False},
