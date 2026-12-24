@@ -50,3 +50,5 @@ uv.lock
 !BLOG.md
 
 *.json
+!results/*.json
+!demo/*.json

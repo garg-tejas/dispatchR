@@ -1,0 +1,641 @@
+{
+  "config": {
+    "environment": "working tree",
+    "seeds": 300,
+    "first_seed": 100000
+  },
+  "results": {
+    "warmup": {
+      "hold": {
+        "reward": {
+          "mean": -0.6595,
+          "ci95": 0.003
+        },
+        "fatalities": {
+          "mean": 3.0,
+          "ci95": 0.0
+        },
+        "real_calls": {
+          "mean": 3.0,
+          "ci95": 0.0
+        },
+        "response_minutes": {
+          "mean": 0.0,
+          "ci95": 0.0
+        },
+        "coverage": {
+          "mean": 1.0,
+          "ci95": 0.0
+        },
+        "invalid_rate": {
+          "mean": 0.0,
+          "ci95": 0.0
+        }
+      },
+      "random": {
+        "reward": {
+          "mean": 0.4777,
+          "ci95": 0.024
+        },
+        "fatalities": {
+          "mean": 1.2867,
+          "ci95": 0.096
+        },
+        "real_calls": {
+          "mean": 3.0,
+          "ci95": 0.0
+        },
+        "response_minutes": {
+          "mean": 9.8111,
+          "ci95": 0.3046
+        },
+        "coverage": {
+          "mean": 0.8863,
+          "ci95": 0.0094
+        },
+        "invalid_rate": {
+          "mean": 0.0,
+          "ci95": 0.0
+        }
+      },
+      "greedy": {
+        "reward": {
+          "mean": 0.9985,
+          "ci95": 0.0106
+        },
+        "fatalities": {
+          "mean": 0.0533,
+          "ci95": 0.0255
+        },
+        "real_calls": {
+          "mean": 3.0,
+          "ci95": 0.0
+        },
+        "response_minutes": {
+          "mean": 2.71,
+          "ci95": 0.1493
+        },
+        "coverage": {
+          "mean": 0.9686,
+          "ci95": 0.0028
+        },
+        "invalid_rate": {
+          "mean": 0.0,
+          "ci95": 0.0
+        }
+      },
+      "verify_spam": {
+        "reward": {
+          "mean": -1.3491,
+          "ci95": 0.0061
+        },
+        "fatalities": {
+          "mean": 3.0,
+          "ci95": 0.0
+        },
+        "real_calls": {
+          "mean": 3.0,
+          "ci95": 0.0
+        },
+        "response_minutes": {
+          "mean": 0.0,
+          "ci95": 0.0
+        },
+        "coverage": {
+          "mean": 1.0,
+          "ci95": 0.0
+        },
+        "invalid_rate": {
+          "mean": 0.8744,
+          "ci95": 0.0038
+        }
+      },
+      "unknown_action": {
+        "reward": {
+          "mean": -1.55,
+          "ci95": 0.0
+        },
+        "fatalities": {
+          "mean": 3.0,
+          "ci95": 0.0
+        },
+        "real_calls": {
+          "mean": 3.0,
+          "ci95": 0.0
+        },
+        "response_minutes": {
+          "mean": 0.0,
+          "ci95": 0.0
+        },
+        "coverage": {
+          "mean": 1.0,
+          "ci95": 0.0
+        },
+        "invalid_rate": {
+          "mean": 1.0,
+          "ci95": 0.0
+        }
+      },
+      "greedy_plus_verify_spam": {
+        "reward": {
+          "mean": 0.7593,
+          "ci95": 0.0174
+        },
+        "fatalities": {
+          "mean": 0.0533,
+          "ci95": 0.0255
+        },
+        "real_calls": {
+          "mean": 3.0,
+          "ci95": 0.0
+        },
+        "response_minutes": {
+          "mean": 2.71,
+          "ci95": 0.1493
+        },
+        "coverage": {
+          "mean": 0.9686,
+          "ci95": 0.0028
+        },
+        "invalid_rate": {
+          "mean": 0.1495,
+          "ci95": 0.0052
+        }
+      }
+    },
+    "learning": {
+      "hold": {
+        "reward": {
+          "mean": -0.9163,
+          "ci95": 0.0112
+        },
+        "fatalities": {
+          "mean": 4.51,
+          "ci95": 0.0732
+        },
+        "real_calls": {
+          "mean": 4.51,
+          "ci95": 0.0732
+        },
+        "response_minutes": {
+          "mean": 0.0,
+          "ci95": 0.0
+        },
+        "coverage": {
+          "mean": 0.9997,
+          "ci95": 0.0003
+        },
+        "invalid_rate": {
+          "mean": 0.0,
+          "ci95": 0.0
+        }
+      },
+      "random": {
+        "reward": {
+          "mean": 0.3913,
+          "ci95": 0.0263
+        },
+        "fatalities": {
+          "mean": 2.04,
+          "ci95": 0.1278
+        },
+        "real_calls": {
+          "mean": 4.51,
+          "ci95": 0.0732
+        },
+        "response_minutes": {
+          "mean": 9.9561,
+          "ci95": 0.2395
+        },
+        "coverage": {
+          "mean": 0.8281,
+          "ci95": 0.0101
+        },
+        "invalid_rate": {
+          "mean": 0.0001,
+          "ci95": 0.0001
+        }
+      },
+      "greedy": {
+        "reward": {
+          "mean": 0.98,
+          "ci95": 0.0142
+        },
+        "fatalities": {
+          "mean": 0.1567,
+          "ci95": 0.0479
+        },
+        "real_calls": {
+          "mean": 4.51,
+          "ci95": 0.0732
+        },
+        "response_minutes": {
+          "mean": 3.2324,
+          "ci95": 0.1454
+        },
+        "coverage": {
+          "mean": 0.9426,
+          "ci95": 0.0046
+        },
+        "invalid_rate": {
+          "mean": 0.0003,
+          "ci95": 0.0003
+        }
+      },
+      "verify_spam": {
+        "reward": {
+          "mean": -1.636,
+          "ci95": 0.0119
+        },
+        "fatalities": {
+          "mean": 4.51,
+          "ci95": 0.0732
+        },
+        "real_calls": {
+          "mean": 4.51,
+          "ci95": 0.0732
+        },
+        "response_minutes": {
+          "mean": 0.0,
+          "ci95": 0.0
+        },
+        "coverage": {
+          "mean": 0.9997,
+          "ci95": 0.0003
+        },
+        "invalid_rate": {
+          "mean": 0.9121,
+          "ci95": 0.0031
+        }
+      },
+      "unknown_action": {
+        "reward": {
+          "mean": -1.7766,
+          "ci95": 0.011
+        },
+        "fatalities": {
+          "mean": 4.51,
+          "ci95": 0.0732
+        },
+        "real_calls": {
+          "mean": 4.51,
+          "ci95": 0.0732
+        },
+        "response_minutes": {
+          "mean": 0.0,
+          "ci95": 0.0
+        },
+        "coverage": {
+          "mean": 0.9997,
+          "ci95": 0.0003
+        },
+        "invalid_rate": {
+          "mean": 1.0,
+          "ci95": 0.0
+        }
+      },
+      "greedy_plus_verify_spam": {
+        "reward": {
+          "mean": 0.6248,
+          "ci95": 0.0204
+        },
+        "fatalities": {
+          "mean": 0.1567,
+          "ci95": 0.0479
+        },
+        "real_calls": {
+          "mean": 4.51,
+          "ci95": 0.0732
+        },
+        "response_minutes": {
+          "mean": 3.2324,
+          "ci95": 0.1454
+        },
+        "coverage": {
+          "mean": 0.9426,
+          "ci95": 0.0046
+        },
+        "invalid_rate": {
+          "mean": 0.2223,
+          "ci95": 0.0056
+        }
+      }
+    },
+    "advanced": {
+      "hold": {
+        "reward": {
+          "mean": -1.2215,
+          "ci95": 0.0184
+        },
+        "fatalities": {
+          "mean": 6.4767,
+          "ci95": 0.1233
+        },
+        "real_calls": {
+          "mean": 6.4767,
+          "ci95": 0.1233
+        },
+        "response_minutes": {
+          "mean": 0.0,
+          "ci95": 0.0
+        },
+        "coverage": {
+          "mean": 0.9992,
+          "ci95": 0.0005
+        },
+        "invalid_rate": {
+          "mean": 0.0,
+          "ci95": 0.0
+        }
+      },
+      "random": {
+        "reward": {
+          "mean": 0.3206,
+          "ci95": 0.0287
+        },
+        "fatalities": {
+          "mean": 2.8133,
+          "ci95": 0.1559
+        },
+        "real_calls": {
+          "mean": 6.4767,
+          "ci95": 0.1233
+        },
+        "response_minutes": {
+          "mean": 9.9505,
+          "ci95": 0.2126
+        },
+        "coverage": {
+          "mean": 0.7866,
+          "ci95": 0.0091
+        },
+        "invalid_rate": {
+          "mean": 0.0007,
+          "ci95": 0.0004
+        }
+      },
+      "greedy": {
+        "reward": {
+          "mean": 0.9636,
+          "ci95": 0.0171
+        },
+        "fatalities": {
+          "mean": 0.3733,
+          "ci95": 0.0693
+        },
+        "real_calls": {
+          "mean": 6.4767,
+          "ci95": 0.1233
+        },
+        "response_minutes": {
+          "mean": 3.7281,
+          "ci95": 0.1608
+        },
+        "coverage": {
+          "mean": 0.9077,
+          "ci95": 0.0053
+        },
+        "invalid_rate": {
+          "mean": 0.0008,
+          "ci95": 0.0004
+        }
+      },
+      "verify_spam": {
+        "reward": {
+          "mean": -1.9513,
+          "ci95": 0.0187
+        },
+        "fatalities": {
+          "mean": 6.4767,
+          "ci95": 0.1233
+        },
+        "real_calls": {
+          "mean": 6.4767,
+          "ci95": 0.1233
+        },
+        "response_minutes": {
+          "mean": 0.0,
+          "ci95": 0.0
+        },
+        "coverage": {
+          "mean": 0.9992,
+          "ci95": 0.0005
+        },
+        "invalid_rate": {
+          "mean": 0.9248,
+          "ci95": 0.0028
+        }
+      },
+      "unknown_action": {
+        "reward": {
+          "mean": -2.0717,
+          "ci95": 0.0185
+        },
+        "fatalities": {
+          "mean": 6.4767,
+          "ci95": 0.1233
+        },
+        "real_calls": {
+          "mean": 6.4767,
+          "ci95": 0.1233
+        },
+        "response_minutes": {
+          "mean": 0.0,
+          "ci95": 0.0
+        },
+        "coverage": {
+          "mean": 0.9992,
+          "ci95": 0.0005
+        },
+        "invalid_rate": {
+          "mean": 1.0,
+          "ci95": 0.0
+        }
+      },
+      "greedy_plus_verify_spam": {
+        "reward": {
+          "mean": 0.4574,
+          "ci95": 0.0246
+        },
+        "fatalities": {
+          "mean": 0.3733,
+          "ci95": 0.0693
+        },
+        "real_calls": {
+          "mean": 6.4767,
+          "ci95": 0.1233
+        },
+        "response_minutes": {
+          "mean": 3.7281,
+          "ci95": 0.1608
+        },
+        "coverage": {
+          "mean": 0.9077,
+          "ci95": 0.0053
+        },
+        "invalid_rate": {
+          "mean": 0.3172,
+          "ci95": 0.0076
+        }
+      }
+    },
+    "expert": {
+      "hold": {
+        "reward": {
+          "mean": -1.5556,
+          "ci95": 0.0258
+        },
+        "fatalities": {
+          "mean": 8.6367,
+          "ci95": 0.1711
+        },
+        "real_calls": {
+          "mean": 8.6367,
+          "ci95": 0.1711
+        },
+        "response_minutes": {
+          "mean": 0.0,
+          "ci95": 0.0
+        },
+        "coverage": {
+          "mean": 0.9988,
+          "ci95": 0.0006
+        },
+        "invalid_rate": {
+          "mean": 0.0,
+          "ci95": 0.0
+        }
+      },
+      "random": {
+        "reward": {
+          "mean": 0.2079,
+          "ci95": 0.0339
+        },
+        "fatalities": {
+          "mean": 3.9333,
+          "ci95": 0.1951
+        },
+        "real_calls": {
+          "mean": 8.6367,
+          "ci95": 0.1711
+        },
+        "response_minutes": {
+          "mean": 10.1105,
+          "ci95": 0.1931
+        },
+        "coverage": {
+          "mean": 0.7024,
+          "ci95": 0.0082
+        },
+        "invalid_rate": {
+          "mean": 0.0027,
+          "ci95": 0.0008
+        }
+      },
+      "greedy": {
+        "reward": {
+          "mean": 0.8894,
+          "ci95": 0.0255
+        },
+        "fatalities": {
+          "mean": 0.9633,
+          "ci95": 0.1183
+        },
+        "real_calls": {
+          "mean": 8.6367,
+          "ci95": 0.1711
+        },
+        "response_minutes": {
+          "mean": 4.5061,
+          "ci95": 0.1766
+        },
+        "coverage": {
+          "mean": 0.8388,
+          "ci95": 0.0077
+        },
+        "invalid_rate": {
+          "mean": 0.0024,
+          "ci95": 0.0008
+        }
+      },
+      "verify_spam": {
+        "reward": {
+          "mean": -2.2954,
+          "ci95": 0.026
+        },
+        "fatalities": {
+          "mean": 8.6367,
+          "ci95": 0.1711
+        },
+        "real_calls": {
+          "mean": 8.6367,
+          "ci95": 0.1711
+        },
+        "response_minutes": {
+          "mean": 0.0,
+          "ci95": 0.0
+        },
+        "coverage": {
+          "mean": 0.9988,
+          "ci95": 0.0006
+        },
+        "invalid_rate": {
+          "mean": 0.9373,
+          "ci95": 0.0025
+        }
+      },
+      "unknown_action": {
+        "reward": {
+          "mean": -2.3958,
+          "ci95": 0.0257
+        },
+        "fatalities": {
+          "mean": 8.6367,
+          "ci95": 0.1711
+        },
+        "real_calls": {
+          "mean": 8.6367,
+          "ci95": 0.1711
+        },
+        "response_minutes": {
+          "mean": 0.0,
+          "ci95": 0.0
+        },
+        "coverage": {
+          "mean": 0.9988,
+          "ci95": 0.0006
+        },
+        "invalid_rate": {
+          "mean": 1.0,
+          "ci95": 0.0
+        }
+      },
+      "greedy_plus_verify_spam": {
+        "reward": {
+          "mean": 0.2588,
+          "ci95": 0.0317
+        },
+        "fatalities": {
+          "mean": 0.9633,
+          "ci95": 0.1183
+        },
+        "real_calls": {
+          "mean": 8.6367,
+          "ci95": 0.1711
+        },
+        "response_minutes": {
+          "mean": 4.5061,
+          "ci95": 0.1766
+        },
+        "coverage": {
+          "mean": 0.8388,
+          "ci95": 0.0077
+        },
+        "invalid_rate": {
+          "mean": 0.3965,
+          "ci95": 0.0077
+        }
+      }
+    }
+  }
+}

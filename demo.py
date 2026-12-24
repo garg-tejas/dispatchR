@@ -7,10 +7,8 @@ Run:
 import argparse
 import time
 
-from server.city_graph import CityGraph
 from server.dispatcher_environment import DispatcherEnvironment
-
-_g = CityGraph()
+from server.greedy_policy import greedy_action
 
 
 def print_observation(obs: dict, step: int):
@@ -22,7 +20,7 @@ def print_observation(obs: dict, step: int):
     # Units
     print("\n[UNITS]:")
     for u in obs.get("unit_statuses", []):
-        call_info = f" -> Call {u['current_call']}" if u.get("current_call") else ""
+        call_info = f" -> Call {u['current_call']}" if u.get("current_call") is not None else ""
         print(
             f"   Unit {u['unit_id']}: {u['last_known_status']:12s} @ Node {u['last_known_location']:2d}{call_info}"
         )
@@ -32,7 +30,7 @@ def print_observation(obs: dict, step: int):
     if calls:
         print("\n[CALLS]:")
         for c in calls:
-            assigned = f" (Unit {c['assigned_unit']})" if c.get("assigned_unit") else ""
+            assigned = f" (Unit {c['assigned_unit']})" if c.get("assigned_unit") is not None else ""
             print(
                 f"   Call {c['call_id']}: {c['reported_type']:8s} @ Node {c['location']:2d} | "
                 f"Tone: {c['caller_tone']:8s} | Elapsed: {c['time_elapsed']:2d}min{assigned}"
@@ -55,40 +53,6 @@ def print_observation(obs: dict, step: int):
         print(f"\n[EPISODE REWARD]: {obs['reward']:.3f}")
 
 
-def greedy_action(obs: dict) -> dict:
-    """Greedy dispatcher for demo."""
-    calls = obs.get("active_calls", [])
-    units = obs.get("unit_statuses", [])
-
-    if not calls:
-        return {"action_type": "hold"}
-
-    # Priority
-    priority = {"cardiac": 3, "trauma": 2, "fire": 1, "false_alarm": 0}
-    sorted_calls = sorted(
-        calls, key=lambda c: priority.get(c.get("reported_type"), 1), reverse=True
-    )
-    target = sorted_calls[0]
-
-    # Closest idle unit using actual graph travel time
-    best_unit = None
-    best_time = float("inf")
-    for u in units:
-        if u.get("last_known_status") == "idle":
-            t = _g.travel_time(u.get("last_known_location", 0), target["location"])
-            if t < best_time:
-                best_time = t
-                best_unit = u["unit_id"]
-
-    if best_unit is not None:
-        return {
-            "action_type": "dispatch",
-            "unit_id": best_unit,
-            "call_id": target["call_id"],
-        }
-    return {"action_type": "hold"}
-
-
 def run_demo(
     env: DispatcherEnvironment,
     num_episodes: int = 3,
@@ -102,8 +66,6 @@ def run_demo(
         print(f"{'#' * 60}")
 
         obs = env.reset(difficulty=difficulty)
-        # Disable radio delay for demo so greedy agent sees true status
-        env.set_full_visibility(enabled=True)
         done = False
         step = 0
 

@@ -9,50 +9,17 @@ import argparse
 import json
 from typing import Any, Dict, List
 
-from server.city_graph import CityGraph
 from server.dispatcher_environment import DispatcherEnvironment
-
-_g = CityGraph()
-
-
-def greedy_action(obs: Dict[str, Any]) -> Dict[str, Any]:
-    """Greedy dispatcher."""
-    calls = obs.get("active_calls", [])
-    units = obs.get("unit_statuses", [])
-    if not calls:
-        return {"action_type": "hold"}
-    priority = {"cardiac": 3, "trauma": 2, "fire": 1, "false_alarm": 0}
-    sorted_calls = sorted(
-        calls, key=lambda c: priority.get(c.get("reported_type"), 1), reverse=True
-    )
-    target = sorted_calls[0]
-    best_unit = None
-    best_time = float("inf")
-    for u in units:
-        if u.get("last_known_status") == "idle":
-            t = _g.travel_time(u.get("last_known_location", 0), target["location"])
-            if t < best_time:
-                best_time = t
-                best_unit = u["unit_id"]
-    if best_unit is not None:
-        return {
-            "action_type": "dispatch",
-            "unit_id": best_unit,
-            "call_id": target["call_id"],
-        }
-    return {"action_type": "hold"}
-
+from server.greedy_policy import greedy_action
 
 def random_action(obs: Dict[str, Any], rng) -> Dict[str, Any]:
     """Random valid action."""
-    import numpy as np
-
     calls = obs.get("active_calls", [])
     units = obs.get("unit_statuses", [])
     idle_units = [u for u in units if u.get("last_known_status") == "idle"]
     choices = [{"action_type": "hold"}]
     if calls and idle_units:
-        for c in calls:
+        for c in (c for c in calls if c["assigned_unit"] is None):
             for u in idle_units:
                 choices.append(
                     {
@@ -79,9 +46,6 @@ def run_diagnostic(
 
     for ep in range(num_episodes):
         obs = env.reset(difficulty="learning")
-        # Disable radio delay for greedy baseline so it sees true status
-        if agent_type == "greedy":
-            env.set_full_visibility(enabled=True)
         done = False
         step = 0
         episode_actions = []
