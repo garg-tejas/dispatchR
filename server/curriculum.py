@@ -8,14 +8,19 @@ from .constants import CURRICULUM_PHASES
 class CurriculumController:
     """Manages difficulty phases with auto-escalation and de-escalation."""
 
-    def __init__(self):
+    def __init__(
+        self,
+        escalate_threshold: float = 0.6,
+        deescalate_threshold: float = 0.3,
+        history_window: int = 10,
+    ):
         self.phase = "warmup"
         self.phases = ["warmup", "learning", "advanced", "expert"]
         self.phase_index = 0
         self.reward_history: List[float] = []
-        self.history_window = 10
-        self.escalate_threshold = 0.6
-        self.deescalate_threshold = 0.3
+        self.history_window = history_window
+        self.escalate_threshold = escalate_threshold
+        self.deescalate_threshold = deescalate_threshold
 
     def reset(self) -> None:
         self.phase = "warmup"

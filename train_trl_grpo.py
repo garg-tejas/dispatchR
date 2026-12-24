@@ -55,10 +55,12 @@ from trl import GRPOConfig, GRPOTrainer
 
 # ── project imports ────────────────────────────────────────────────────────────
 sys.path.insert(0, str(Path(__file__).parent))
-from server.constants import MAX_STEPS
+from server.constants import CURRICULUM_PHASES, MAX_STEPS
+from server.curriculum import CurriculumController
 from server.grpo_env_wrapper import DispatchRGRPOEnv
 from server.prompt_utils import SYSTEM_PROMPT, build_chat_prompt, format_observation
 from server.greedy_policy import greedy_action
+from server.training_tracker import ConsoleReporter, TrainingPlotter, TrainingTracker
 from server.trajectory_cache import (
     ensure_cache_exists,
     get_cache_path,
@@ -176,7 +178,8 @@ def build_seed_dataset(
 
 def make_reward_fn(
     tokenizer,
-    cache_path: str,
+    cache_dir: str,
+    n_seeds: int,
     max_steps: int = MAX_STEPS,
     max_new_tokens: int = 512,
     trajectory_path: str | None = None,
@@ -195,15 +198,20 @@ def make_reward_fn(
 
     Args:
         tokenizer:        The model tokenizer.
-        cache_path:       Path to trajectory cache JSONL.
+        cache_dir:        Directory holding the trajectory caches.
+        n_seeds:          Seeds per cache (part of the cache file name).
         max_steps:        Episode length (default MAX_STEPS = 80).
         max_new_tokens:   Token budget per action (default 512).
         trajectory_path:  Optional JSONL path to log full episode traces.
     """
-    # Load cache into memory for fast lookup
-    cache_by_seed: dict[int, list[dict]] = {}
-    for episode in iter_trajectory_cache(cache_path):
-        cache_by_seed[int(episode["seed"])] = episode["steps"]
+    # One cache per difficulty, loaded the first time it is needed
+    caches: dict[str, dict[int, list[dict]]] = {}
+
+    def cached_episode(difficulty: str, seed: int) -> list[dict]:
+        if difficulty not in caches:
+            path = get_cache_path(cache_dir, difficulty, n_seeds)
+            caches[difficulty] = {int(e["seed"]): e["steps"] for e in iter_trajectory_cache(path)}
+        return caches[difficulty].get(seed, [])
 
     # Trajectory writer
     traj_file = None
@@ -228,7 +236,7 @@ def make_reward_fn(
             diff = difficulty[i] if isinstance(difficulty, list) else difficulty
             step_idx = int(step_indices[i]) if isinstance(step_indices, list) else int(step_indices)
 
-            cached_steps = cache_by_seed.get(seed, [])
+            cached_steps = cached_episode(diff, seed)
 
             env = DispatchRGRPOEnv(seed=seed, difficulty=diff)
             env.reset(seed=seed, difficulty=diff)
@@ -247,6 +255,9 @@ def make_reward_fn(
             if env._obs and env._obs.get("done"):
                 episode_reward = env.reward if env.reward is not None else 0.0
                 rewards.append(float(episode_reward))
+            reward_fn.difficulty = diff
+            if env.metrics is not None:
+                reward_fn.recent_metrics.append(env.metrics)
                 print(f"  ⚠️ Episode ended early at step {step_idx}, skipping model action")
                 continue
 
@@ -310,12 +321,52 @@ def make_reward_fn(
             reward_fn.recent.append([r for _, r in group])
         return rewards
 
+    reward_fn.difficulty = None  # difficulty of the latest rollout
+    reward_fn.recent_metrics = []  # env.get_ground_truth() of each rollout
     reward_fn.recent = []  # reward groups since the last log call
     return reward_fn
 
 
 # ══════════════════════════════════════════════════════════════════════════════
-# 3.  MAIN
+# 3.  CURRICULUM
+# ══════════════════════════════════════════════════════════════════════════════
+
+
+class CurriculumDataset:
+    """Feeds the trainer prompts from whichever phase the curriculum is in.
+
+    GRPOTrainer builds its dataloader once, so replacing ``train_dataset`` during
+    training has no effect. Here the trainer holds a dataset of row numbers, and
+    a transform looks each one up in the current phase when a batch is fetched.
+    """
+
+    def __init__(self, controller: CurriculumController, build):
+        self.controller = controller
+        self._build = build  # difficulty -> Dataset
+        self._phases: dict[str, Dataset] = {}
+        first = self._current()
+        self.dataset = Dataset.from_dict({"row": list(range(len(first)))})
+        self.dataset.set_transform(self._lookup)
+
+    def _current(self) -> Dataset:
+        phase = self.controller.phase
+        if phase not in self._phases:
+            self._phases[phase] = self._build(phase)
+        return self._phases[phase]
+
+    def _lookup(self, batch: dict) -> dict:
+        rows = self._current()
+        return rows[[i % len(rows) for i in batch["row"]]]
+
+    def record(self, mean_reward: float) -> bool:
+        """Record one batch. Returns True if the difficulty changed."""
+        before = self.controller.phase
+        self.controller.record_reward(mean_reward)
+        return self.controller.update_phase() != before
+
+
+# ══════════════════════════════════════════════════════════════════════════════
+# 4.  MAIN
 # ══════════════════════════════════════════════════════════════════════════════
 
 
@@ -349,7 +400,22 @@ def main():
         help="Gradient accumulation steps. Effective batch = batch_size × grad_accum.",
     )
     parser.add_argument(
-        "--difficulty", type=str, default="learning"
+        "--difficulty", type=str, default="learning", choices=list(CURRICULUM_PHASES),
+        help="Fixed difficulty. Ignored with --curriculum, which starts at warmup.",
+    )
+    parser.add_argument(
+        "--curriculum",
+        action="store_true",
+        help="Raise the difficulty when mean batch reward stays above the threshold, lower it below 0.3.",
+    )
+    parser.add_argument(
+        "--curriculum-threshold", type=float, default=0.65,
+        help="Mean reward needed to move up. Greedy finishes each rollout, so rewards start high: "
+             "compare with the greedy baseline in results/ before choosing a value.",
+    )
+    parser.add_argument(
+        "--curriculum-window", type=int, default=10,
+        help="Batches averaged for the decision. At least half a window is spent in each phase.",
     )
     parser.add_argument(
         "--n-seeds",
@@ -510,20 +576,31 @@ def main():
         tokenizer.pad_token = tokenizer.eos_token
 
     # ── Dataset ───────────────────────────────────────────────────────
-    print(
-        f"Building dataset from trajectory cache: {args.n_seeds} seeds, "
-        f"difficulty={args.difficulty}, steps_per_seed={args.steps_per_seed}"
-    )
-    t0 = time.time()
-    dataset = build_seed_dataset(
-        n_seeds=args.n_seeds,
-        difficulty=args.difficulty,
-        tokenizer=tokenizer,
-        cache_dir=args.cache_dir,
-        cache_workers=args.cache_workers,
-        steps_per_seed=args.steps_per_seed,
-    )
-    print(f"Dataset ready in {time.time() - t0:.1f}s  ({len(dataset)} rows)")
+    def build(difficulty: str) -> Dataset:
+        t0 = time.time()
+        rows = build_seed_dataset(
+            n_seeds=args.n_seeds,
+            difficulty=difficulty,
+            tokenizer=tokenizer,
+            cache_dir=args.cache_dir,
+            cache_workers=args.cache_workers,
+            steps_per_seed=args.steps_per_seed,
+        )
+        print(f"Dataset ready for {difficulty}: {len(rows)} rows in {time.time() - t0:.1f}s")
+        return rows
+
+    curriculum = None
+    if args.curriculum:
+        curriculum = CurriculumDataset(
+            CurriculumController(
+                escalate_threshold=args.curriculum_threshold,
+                history_window=args.curriculum_window,
+            ),
+            build,
+        )
+        dataset = curriculum.dataset
+    else:
+        dataset = build(args.difficulty)
     print(f"Sample row keys: {list(dataset[0].keys())}")
     print(
         f"Sample prompt (first 200 chars):\n  "
@@ -531,10 +608,10 @@ def main():
     )
 
     # ── Reward function ───────────────────────────────────────────────
-    cache_path = get_cache_path(args.cache_dir, args.difficulty, args.n_seeds)
     reward_fn = make_reward_fn(
         tokenizer=tokenizer,
-        cache_path=cache_path,
+        cache_dir=args.cache_dir,
+        n_seeds=args.n_seeds,
         max_steps=MAX_STEPS,
         max_new_tokens=args.max_completion_length,
         trajectory_path=args.trajectory_file,
@@ -567,7 +644,7 @@ def main():
     grpo_config = GRPOConfig(
         # ── model / output ─────────────────────────────────────────
         output_dir=args.output_dir,
-        run_name=f"dispatchr-{args.difficulty}",
+        run_name=f"dispatchr-{'curriculum' if args.curriculum else args.difficulty}",
         # ── generation ─────────────────────────────────────────────
         max_completion_length=args.max_completion_length,
         num_generations=effective_num_generations,  # keep multiple completions per prompt for stable GRPO variance
@@ -655,34 +732,50 @@ def main():
 
     # ── Metrics logging ──────────────────
     _batch_counter = 0
+    tracker = TrainingTracker(output_dir=args.output_dir)
+    _last_log = time.time()
 
     # Monkey-patch the log method to intercept metrics
     _orig_log = trainer.log
 
     def _log_with_metrics(logs, *_pos_args, **kw):
         _orig_log(logs, *_pos_args, **kw)
-        nonlocal _batch_counter
+        nonlocal _batch_counter, _last_log
         _batch_counter += 1
 
         # TRL adds its reward metrics inside trainer.log, so they are not in
         # `logs` here. Take the reward from the reward function itself.
         recent, reward_fn.recent[:] = reward_fn.recent[:], []
+        env_metrics, reward_fn.recent_metrics[:] = reward_fn.recent_metrics[:], []
         if not recent:  # e.g. the final summary, with no new rollouts
             return
         mean_reward = float(np.mean([r for group in recent for r in group]))
         zero_variance = float(np.mean([np.ptp(group) < 1e-9 for group in recent]))
         loss = logs.get("loss")
 
+        # The dataloader fetches one batch ahead, so ask the rollouts, not the controller
+        phase = reward_fn.difficulty
+        now = time.time()
+        record = tracker.log_batch(
+            batch_idx=_batch_counter - 1,
+            rewards=[r for group in recent for r in group],
+            loss=loss,
+            epsilon=0.0,
+            difficulty=phase,
+            batch_time=now - _last_log,
+            env_metrics_list=env_metrics,
+        )
+        _last_log = now
+
         # Print metrics
         if _batch_counter % args.log_every == 0:
-            l_str = f"{loss:.4f}" if loss is not None else "N/A"
-            print(
-                f"\n📊 BATCH {_batch_counter} | reward={mean_reward:.4f} | zero-variance groups={zero_variance:.0%} | loss={l_str}"
-            )
+            ConsoleReporter.print_batch_report(record, tracker.get_summary(), args.max_steps)
+            print(f"  Signal    zero-variance groups={zero_variance:.0%}")
 
         # Save metrics to JSONL
         metric_row = {
             "batch": _batch_counter,
+            "difficulty": phase,
             "reward": mean_reward,
             "zero_variance_groups": zero_variance,
             "loss": float(loss) if loss is not None else None,
@@ -691,6 +784,9 @@ def main():
         metrics_path = os.path.join(args.output_dir, "metrics.jsonl")
         with open(metrics_path, "a", encoding="utf-8") as f:
             f.write(json.dumps(metric_row) + "\n")
+
+        if curriculum and phase == curriculum.controller.phase and curriculum.record(mean_reward):
+            print(f"\n🎓 CURRICULUM: {phase} -> {curriculum.controller.phase}")
 
         # Periodic model checkpoint save + HF Hub push
         if _batch_counter % args.save_every == 0:
@@ -718,6 +814,11 @@ def main():
     print("  Features: random-step-dataset | trajectory-cache | greedy-reference")
     print("=" * 60)
     trainer.train()
+
+    plotter = TrainingPlotter(tracker)
+    for path in (plotter.generate(), plotter.generate_simple_plot()):
+        if path:
+            print(f"Saved plot to {path}")
 
     # ── Final save ────────────────────────────────────────────────────
     final_path = os.path.join(args.output_dir, "final")

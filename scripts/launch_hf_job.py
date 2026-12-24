@@ -131,6 +131,9 @@ def build_trl_cmd(args) -> str:
         "--push-to-hub",
         f"--hub-model-id {args.hub_model_id}",
     ]
+    if not args.no_curriculum:
+        train_args.append("--curriculum")
+        train_args.append(f"--curriculum-threshold {args.curriculum_threshold}")
     if args.wandb_project:
         train_args.append(f"--wandb-project {args.wandb_project}")
         if args.wandb_entity:
@@ -169,7 +172,7 @@ def _wrap_pipeline(args, train_cmd: str, script_name: str) -> str:
         f"git clone {args.github_repo} /workspace",
         "cd /workspace",
         # Install deps
-        "pip install -q 'trl>=0.15' 'vllm>=0.11,<0.19' 'peft>=0.12' 'openenv-core[core]' wandb 2>&1 | tail -5",
+        "pip install -q 'trl>=0.15' 'vllm>=0.11,<0.19' 'peft>=0.12' 'openenv-core[core]' wandb matplotlib 2>&1 | tail -5",
     ]
     # Pass WANDB_API_KEY if available
     wandb_key = os.environ.get("WANDB_API_KEY", "").strip()
@@ -300,7 +303,8 @@ def main():
         help="Model for custom GRPO script. BF16 on L40S/A100.",
     )
     parser.add_argument("--no-curriculum",  action="store_true",
-                        help="Legacy scripts only.")
+                        help="Train at one fixed difficulty.")
+    parser.add_argument("--curriculum-threshold", type=float, default=0.65)
     parser.add_argument("--before-after",   action="store_true",
                         help="Run inference before and after training for comparison.")
 
@@ -388,6 +392,7 @@ def main():
     print("DispatchR HF Job Launcher")
     print("=" * 60)
     print(f"  Flavor:       {args.flavor}  ({flavor_info['vram_gb']}GB VRAM, {flavor_info['price']})")
+    print(f"  Curriculum:   {'yes' if not args.no_curriculum else 'no'}")
     print(f"  Script:       {args.script}")
     print(f"  Model:        {model}")
     print(f"  Episodes:     {args.episodes}")

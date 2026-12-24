@@ -227,10 +227,7 @@ class ConsoleReporter:
         print("  " + "-" * 96)
         print(f"  Reward    mean={mean_r:+.4f}  std={std_r:.4f}  min={record['min_reward']:+.4f}  max={record['max_reward']:+.4f}  median={record['median_reward']:+.4f}")
         print(f"  Moving    MA5={ma5:+.4f}  MA10={ma10:+.4f}  BEST={best:+.4f}  (last improved {since_improve} eps ago)")
-        if loss > 0:
-            print(f"  Loss      {loss:.4f}  (MA5={record['loss_ma_5']:.4f}  MA10={record['loss_ma_10']:.4f})")
-        else:
-            print(f"  Loss      --- (skipped)")
+        print(f"  Loss      {loss:+.4f}  (MA5={record['loss_ma_5']:+.4f}  MA10={record['loss_ma_10']:+.4f})")
         print(f"  Actions   valid={valid_rate:.1%}  dispatch={dispatch_rate:.1%}  hold={record['hold_rate']:.1%}  invalid={record['invalid_action_rate']:.1%}")
         print(f"  Outcomes  fatalities={fatality}  missed={record['calls_missed']}  response_time={record['avg_response_time']:.1f}min")
         print(f"  Timing    batch={batch_time:.1f}s  total={total_time // 60:.0f}m{total_time % 60:.0f}s")
@@ -326,8 +323,8 @@ class TrainingPlotter:
         ax2.yaxis.label.set_color("white")
 
         mean_rewards = [r["mean_reward"] for r in records]
-        losses = [r["loss"] for r in records if r["loss"] > 0]
-        loss_batches = [batches[i] for i, r in enumerate(records) if r["loss"] > 0]
+        losses = [r["loss"] for r in records]  # GRPO loss can be negative
+        loss_batches = batches
 
         ax.plot(batches, mean_rewards, color=c_reward, linewidth=1.5, label="Mean reward")
         if len(records) >= 5:
