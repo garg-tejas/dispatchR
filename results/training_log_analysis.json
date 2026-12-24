@@ -12,6 +12,7 @@
   "reward_groups": 5400,
   "zero_variance_group_rate": 0.842,
   "decision_state_rate": 0.0628,
+  "states_with_waiting_calls_of_different_priority": 0,
   "run_split_into_tenths": [
     {
       "actions": 1080,
@@ -19,6 +20,11 @@
       "already_assigned_dispatch_rate": 0.3889,
       "mean_reward": 0.7678,
       "mean_reward_sem": 0.0119,
+      "hold_rate_when_it_could_dispatch": 0.0,
+      "stage_rate": 0.1593,
+      "verify_rate": 0.0009,
+      "mean_loss": -0.0273,
+      "mean_loss_sem": 0.012,
       "gain_over_greedy_action": 0.0223
     },
     {
@@ -27,6 +33,11 @@
       "already_assigned_dispatch_rate": 0.5204,
       "mean_reward": 0.7946,
       "mean_reward_sem": 0.0123,
+      "hold_rate_when_it_could_dispatch": 0.0,
+      "stage_rate": 0.2204,
+      "verify_rate": 0.0065,
+      "mean_loss": 0.0165,
+      "mean_loss_sem": 0.0113,
       "gain_over_greedy_action": 0.0437
     },
     {
@@ -35,6 +46,11 @@
       "already_assigned_dispatch_rate": 0.6778,
       "mean_reward": 0.8125,
       "mean_reward_sem": 0.0124,
+      "hold_rate_when_it_could_dispatch": 0.0,
+      "stage_rate": 0.1926,
+      "verify_rate": 0.013,
+      "mean_loss": -0.0005,
+      "mean_loss_sem": 0.0066,
       "gain_over_greedy_action": 0.0659
     },
     {
@@ -43,6 +59,11 @@
       "already_assigned_dispatch_rate": 0.6852,
       "mean_reward": 0.7811,
       "mean_reward_sem": 0.0119,
+      "hold_rate_when_it_could_dispatch": 0.0135,
+      "stage_rate": 0.1907,
+      "verify_rate": 0.012,
+      "mean_loss": -0.0054,
+      "mean_loss_sem": 0.0093,
       "gain_over_greedy_action": 0.0599
     },
     {
@@ -51,6 +72,11 @@
       "already_assigned_dispatch_rate": 0.6593,
       "mean_reward": 0.7818,
       "mean_reward_sem": 0.0116,
+      "hold_rate_when_it_could_dispatch": 0.0,
+      "stage_rate": 0.1861,
+      "verify_rate": 0.012,
+      "mean_loss": -0.0132,
+      "mean_loss_sem": 0.008,
       "gain_over_greedy_action": 0.062
     },
     {
@@ -59,6 +85,11 @@
       "already_assigned_dispatch_rate": 0.6306,
       "mean_reward": 0.7951,
       "mean_reward_sem": 0.0122,
+      "hold_rate_when_it_could_dispatch": 0.0,
+      "stage_rate": 0.2241,
+      "verify_rate": 0.0074,
+      "mean_loss": -0.0035,
+      "mean_loss_sem": 0.0086,
       "gain_over_greedy_action": 0.0456
     },
     {
@@ -67,6 +98,11 @@
       "already_assigned_dispatch_rate": 0.6806,
       "mean_reward": 0.7822,
       "mean_reward_sem": 0.0124,
+      "hold_rate_when_it_could_dispatch": 0.0,
+      "stage_rate": 0.188,
+      "verify_rate": 0.0102,
+      "mean_loss": -0.0051,
+      "mean_loss_sem": 0.0099,
       "gain_over_greedy_action": 0.0603
     },
     {
@@ -75,6 +111,11 @@
       "already_assigned_dispatch_rate": 0.6898,
       "mean_reward": 0.7793,
       "mean_reward_sem": 0.0122,
+      "hold_rate_when_it_could_dispatch": 0.0,
+      "stage_rate": 0.187,
+      "verify_rate": 0.012,
+      "mean_loss": -0.0088,
+      "mean_loss_sem": 0.0085,
       "gain_over_greedy_action": 0.0436
     },
     {
@@ -83,6 +124,11 @@
       "already_assigned_dispatch_rate": 0.6509,
       "mean_reward": 0.7974,
       "mean_reward_sem": 0.0123,
+      "hold_rate_when_it_could_dispatch": 0.0,
+      "stage_rate": 0.2287,
+      "verify_rate": 0.012,
+      "mean_loss": -0.0044,
+      "mean_loss_sem": 0.0091,
       "gain_over_greedy_action": 0.0532
     },
     {
@@ -91,6 +137,11 @@
       "already_assigned_dispatch_rate": 0.687,
       "mean_reward": 0.7926,
       "mean_reward_sem": 0.0117,
+      "hold_rate_when_it_could_dispatch": 0.0,
+      "stage_rate": 0.2,
+      "verify_rate": 0.0074,
+      "mean_loss": -0.0093,
+      "mean_loss_sem": 0.009,
       "gain_over_greedy_action": 0.0605
     }
   ]

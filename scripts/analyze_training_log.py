@@ -31,6 +31,13 @@ ENV_COMMIT = "3a5be73"  # last commit before the simulator fixes
 PARTS = 10
 
 
+def _download(name: str):
+    url = f"https://huggingface.co/{REPO}/resolve/{REVISION}/{name}"
+    print(f"Downloading {url}")
+    with urllib.request.urlopen(url) as response:
+        return [json.loads(line) for line in response.read().decode().splitlines()]
+
+
 def _init(env_root: str) -> None:
     sys.path.insert(0, env_root)
 
@@ -74,14 +81,16 @@ def _replay(row):
     can_act = any(c["assigned_unit"] is None for c in before["active_calls"]) and any(
         u["last_known_status"] == "idle" for u in before["unit_statuses"]
     )
-    return reward, greedy_reward, _classify(action, before), can_act
+    priority = {"cardiac": 3, "trauma": 2, "fire": 1}
+    waiting_priorities = {
+        priority.get(c["reported_type"], 0) for c in before["active_calls"] if c["assigned_unit"] is None
+    }
+    return reward, greedy_reward, _classify(action, before), can_act, len(waiting_priorities) > 1
 
 
 def main() -> None:
-    url = f"https://huggingface.co/{REPO}/resolve/{REVISION}/trajectory.jsonl"
-    print(f"Downloading {url}")
-    with urllib.request.urlopen(url) as response:
-        rows = [json.loads(line) for line in response.read().decode().splitlines()]
+    rows = _download("trajectory.jsonl")
+    losses = np.array([row["loss"] for row in _download("metrics.jsonl")])
 
     with tempfile.TemporaryDirectory() as tmp:
         archive = subprocess.run(
@@ -106,8 +115,11 @@ def main() -> None:
         else:
             groups.append((key, [logged[i]]))
 
+    mixed = np.array([r[4] for r in replayed])
     parts = []
-    for ix in np.array_split(np.arange(len(rows)), PARTS):
+    loss_parts = np.array_split(losses, PARTS)
+    for part, ix in enumerate(np.array_split(np.arange(len(rows)), PARTS)):
+        loss = loss_parts[part]
         gain = logged[ix] - greedy[ix]
         parts.append({
             "actions": len(ix),
@@ -115,6 +127,11 @@ def main() -> None:
             "already_assigned_dispatch_rate": round(float((kind[ix] == "dispatch_already_assigned_call").mean()), 4),
             "mean_reward": round(float(logged[ix].mean()), 4),
             "mean_reward_sem": round(float(logged[ix].std(ddof=1) / np.sqrt(len(ix))), 4),
+            "hold_rate_when_it_could_dispatch": round(float((kind[ix][can_act[ix]] == "hold").mean()), 4),
+            "stage_rate": round(float((kind[ix] == "stage").mean()), 4),
+            "verify_rate": round(float((kind[ix] == "verify").mean()), 4),
+            "mean_loss": round(float(loss.mean()), 4),
+            "mean_loss_sem": round(float(loss.std(ddof=1) / np.sqrt(len(loss))), 4),
             "gain_over_greedy_action": round(float(gain.mean()), 4),
         })
 
@@ -126,6 +143,7 @@ def main() -> None:
         "reward_groups": len(groups),
         "zero_variance_group_rate": round(float(np.mean([np.ptp(g) < 1e-9 for _, g in groups])), 4),
         "decision_state_rate": round(float(can_act.mean()), 4),
+        "states_with_waiting_calls_of_different_priority": int(mixed.sum()),
         "run_split_into_tenths": parts,
     }
     output = ROOT / "results" / "training_log_analysis.json"
