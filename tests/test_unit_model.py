@@ -19,13 +19,14 @@ def test_unit_dispatch_changes_status():
     assert u.current_call == 1
 
 
-def test_unit_tick_moves_along_path():
+def test_unit_moves_to_next_node_after_the_road_travel_time():
     g = CityGraph()
-    u = Unit(0, 0)
-    u.dispatch(1, 5, g.path(0, 5))
-    start_loc = u.location
-    events = u.tick(g)
-    assert u.location != start_loc or len(g.path(0, 5)) <= 2
+    u = Unit(0, 0, reliability=1.0)
+    u.dispatch(1, 1, [0, 1])  # a 2-minute road
+    u.tick(g)
+    assert u.location == 0
+    u.tick(g)
+    assert u.location == 1
 
 
 def test_unit_arrives_at_destination():

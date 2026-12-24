@@ -15,13 +15,29 @@ class RadioDelayBuffer:
         self.rng = rng or np.random.default_rng()
         # Queue of (release_step, status_update)
         self._queue: List[Tuple[int, Dict[str, Any]]] = []
+        # unit_id -> step at which its radio comes back
+        self._silent_until: Dict[int, int] = {}
+
+    def is_silent(self, unit_id: int, current_step: int) -> bool:
+        """True while a unit's radio is out and nothing it reports gets through."""
+        return current_step < self._silent_until.get(unit_id, 0)
 
     def submit(self, current_step: int, status: Dict[str, Any]) -> None:
-        """Submit a status update; it may be delayed."""
+        """Submit a status update; it may start a spell of radio silence.
+
+        A delayed update silences the unit until it is released. Letting later
+        updates through would reveal the current state one step later and make
+        the delay meaningless.
+        """
         status["confirmed_at_step"] = current_step
-        if self.rng.random() < self.delay_prob:
-            delay = int(self.rng.integers(self.min_delay, self.max_delay + 1))
+        unit_id = status.get("unit_id")
+        roll = self.rng.random()
+        delay = int(self.rng.integers(self.min_delay, self.max_delay + 1))
+        if self.is_silent(unit_id, current_step):
+            return
+        if roll < self.delay_prob:
             release_step = current_step + delay
+            self._silent_until[unit_id] = release_step
             self._queue.append((release_step, status))
         else:
             # Immediate: release now
@@ -41,6 +57,7 @@ class RadioDelayBuffer:
 
     def reset(self) -> None:
         self._queue.clear()
+        self._silent_until.clear()
 
 
 class Unit:
@@ -59,9 +76,10 @@ class Unit:
         self.time_on_scene: int = 0
         self.time_returning: int = 0
         self.total_travel_time: int = 0
-        self.total_distance: int = 0
+        self.total_distance: int = 0  # roads completed
         self.breakdown_timer: int = 0
         self._delay_timer: int = 0  # reliability delay (flat tire, wrong turn)
+        self._edge_remaining: float = 0.0  # minutes left on the current road
 
     def to_dict(self) -> Dict[str, Any]:
         return {
@@ -87,41 +105,55 @@ class Unit:
     def is_active(self) -> bool:
         return self.status != "out_of_service"
 
-    def dispatch(self, call_id: int, target_node: int, path: List[int], call_type: str = "trauma") -> None:
-        """Dispatch unit to a call."""
+    def _set_route(self, target_node: int, path: List[int]) -> None:
         self.status = "en_route"
-        self.current_call = call_id
-        self.current_call_type = call_type
         self.target_node = target_node
         self.path_remaining = path[1:] if len(path) > 1 else []
+        self._edge_remaining = 0.0
+        self._delay_timer = 0
+
+    def dispatch(self, call_id: int, target_node: int, path: List[int], call_type: str = "trauma") -> None:
+        """Dispatch unit to a call."""
+        self._set_route(target_node, path)
+        self.current_call = call_id
+        self.current_call_type = call_type
         self.time_on_scene = 0
         self.time_returning = 0
 
     def reroute(self, new_call_id: int, target_node: int, path: List[int], call_type: str = "trauma") -> None:
-        """Reroute unit to a new call."""
-        self.status = "en_route"
+        """Reroute unit to a new call, starting from the last node it passed."""
+        self._set_route(target_node, path)
         self.current_call = new_call_id
         self.current_call_type = call_type
-        self.target_node = target_node
-        self.path_remaining = path[1:] if len(path) > 1 else []
 
     def stage(self, target_node: int, path: List[int]) -> None:
-        """Stage unit to a pre-position location."""
-        self.status = "en_route"
+        """Move unit to a pre-position location with no call attached."""
+        self._set_route(target_node, path)
         self.current_call = None
-        self.target_node = target_node
-        self.path_remaining = path[1:] if len(path) > 1 else []
+        self.current_call_type = None
 
     def set_out_of_service(self, steps: int) -> None:
         """Take unit out of service (e.g., breakdown)."""
         self.status = "out_of_service"
         self.breakdown_timer = steps
         self.current_call = None
+        self.current_call_type = None
         self.target_node = None
         self.path_remaining = []
+        self._edge_remaining = 0.0
+        self._delay_timer = 0
+
+    def _arrive(self) -> str:
+        if self.current_call is not None:
+            self.status = "on_scene"
+            self.time_on_scene = 0
+            return f"Unit {self.unit_id} arrived at call {self.current_call}"
+        self.status = "idle"
+        self.target_node = None
+        return f"Unit {self.unit_id} arrived at staging location {self.location}"
 
     def tick(self, city_graph, rng: Optional[np.random.Generator] = None) -> List[str]:
-        """Advance unit by one step. Returns list of events."""
+        """Advance unit by one minute. Returns list of events."""
         events: List[str] = []
         rng = rng or np.random.default_rng()
 
@@ -133,35 +165,33 @@ class Unit:
                 events.append(f"Unit {self.unit_id} back in service at node {self.location}")
             return events
 
-        if self.status == "en_route" and self.path_remaining:
-            # Reliability check: chance of delay event
+        if self.status == "en_route":
+            if not self.path_remaining:
+                # Already at the destination (call at the unit's own node).
+                events.append(self._arrive())
+                return events
             if self._delay_timer > 0:
                 self._delay_timer -= 1
                 if self._delay_timer == 0:
                     events.append(f"Unit {self.unit_id} delay cleared, resuming")
                 else:
                     events.append(f"Unit {self.unit_id} delayed ({self._delay_timer} steps remaining)")
-            elif rng.random() > self.reliability:
-                # Delay event: flat tire, wrong turn, traffic jam (2-4 steps)
-                self._delay_timer = int(rng.integers(2, 5))
-                events.append(f"Unit {self.unit_id} delayed: breakdown/traffic ({self._delay_timer} steps)")
-            else:
-                next_node = self.path_remaining.pop(0)
-                edge_data = city_graph.graph.get_edge_data(self.location, next_node)
-                travel = edge_data.get("weight", 1) if edge_data else 1
-                self.total_travel_time += travel
-                self.total_distance += travel
-                self.location = next_node
+                return events
+            if self._edge_remaining <= 0:
+                # Starting a new road: one reliability check per road.
+                if rng.random() > self.reliability:
+                    self._delay_timer = int(rng.integers(2, 5))
+                    events.append(f"Unit {self.unit_id} delayed: breakdown/traffic ({self._delay_timer} steps)")
+                    return events
+                edge = city_graph.graph.get_edge_data(self.location, self.path_remaining[0]) or {}
+                self._edge_remaining = edge.get("weight", 1) / self.speed
+            self._edge_remaining -= 1
+            self.total_travel_time += 1
+            if self._edge_remaining <= 0:
+                self.location = self.path_remaining.pop(0)
+                self.total_distance += 1
                 if not self.path_remaining:
-                    # Arrived
-                    if self.current_call is not None:
-                        self.status = "on_scene"
-                        self.time_on_scene = 0
-                        events.append(f"Unit {self.unit_id} arrived at call {self.current_call}")
-                    else:
-                        self.status = "idle"
-                        self.target_node = None
-                        events.append(f"Unit {self.unit_id} arrived at staging location {self.location}")
+                    events.append(self._arrive())
 
         elif self.status == "on_scene":
             self.time_on_scene += 1
@@ -174,14 +204,14 @@ class Unit:
 
         elif self.status == "returning":
             self.time_returning += 1
-            # Transport back to base/station: 2 steps for simplicity
+            # Fixed 2-minute turnaround; the unit stays where it cleared the call
             if self.time_returning >= 2:
                 self.status = "idle"
                 self.current_call = None
                 self.current_call_type = None
                 self.target_node = None
                 self.time_returning = 0
-                events.append(f"Unit {self.unit_id} returned to base and is idle")
+                events.append(f"Unit {self.unit_id} finished turnaround and is idle")
 
         return events
 

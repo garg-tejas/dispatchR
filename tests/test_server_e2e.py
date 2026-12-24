@@ -60,6 +60,16 @@ def test_websocket_full_episode(client):
     assert dispatched
 
 
+def test_seeded_reset_is_reproducible(client):
+    def play():
+        with client.websocket_connect("/ws") as ws:
+            out = [_send(ws, "reset", {"seed": 11, "difficulty": "expert"})]
+            out += [_send(ws, "step", {"action_type": "hold"}) for _ in range(30)]
+        return out
+
+    assert play() == play()
+
+
 def test_web_interface_reset_and_step(monkeypatch):
     """The Space sets ENABLE_WEB_INTERFACE; its buttons use /web/reset and /web/step."""
     pytest.importorskip("gradio")

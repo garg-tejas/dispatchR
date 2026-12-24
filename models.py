@@ -1,6 +1,6 @@
 """Data models for the DispatchR emergency dispatch environment."""
 
-from typing import Any, Dict, List, Optional
+from typing import List, Optional
 
 from openenv.core.env_server.types import Action, Observation
 from pydantic import BaseModel, Field
@@ -25,6 +25,7 @@ class CallSummary(BaseModel):
     caller_tone: str = Field(default="calm", description="Caller tone: calm, agitated, screaming")
     time_elapsed: int = Field(default=0, description="Minutes since call was received")
     assigned_unit: Optional[int] = Field(default=None, description="Unit ID assigned to this call, if any")
+    verification: Optional[str] = Field(default=None, description="Result of a verify action: high, medium or low confidence that the call is real")
 
 
 class HospitalStatus(BaseModel):
@@ -56,35 +57,7 @@ class DispatchObservation(Observation):
     recent_events: List[str] = Field(default_factory=list, description="Event feed from this step")
     mutual_aid_remaining: int = Field(default=0, description="External backup requests remaining")
     step_number: int = Field(default=0, description="Current step in the episode")
-    max_steps: int = Field(default=80, description="Maximum steps per episode (8-hour shift)")
+    max_steps: int = Field(default=80, description="Steps per episode; one step is one minute")
     dispatch_log: str = Field(default="", description="Agent's external memory log")
     done: bool = Field(default=False, description="Whether the episode has ended")
     reward: Optional[float] = Field(default=None, description="Episode reward (only set at episode end)")
-
-
-class EpisodeGroundTruth(BaseModel):
-    """Ground truth revealed at episode end for scoring and analysis."""
-
-    calls: List[Dict[str, Any]] = Field(default_factory=list, description="Full call records with hidden fields")
-    unit_reliability: Dict[int, float] = Field(default_factory=dict, description="Secret reliability per unit")
-    radio_delays: List[Dict[str, Any]] = Field(default_factory=list, description="Delayed status updates")
-    caller_bias_by_zone: Dict[int, float] = Field(default_factory=dict, description="True panic modifier distribution per zone")
-    hospital_capacity: Dict[int, float] = Field(default_factory=dict, description="True capacity at diversion time")
-    city_event: Optional[Dict[str, Any]] = Field(default=None, description="Event that triggered and when")
-    optimal_assignments: Dict[int, int] = Field(default_factory=dict, description="Oracle unit assignment per call")
-    fatality_count: int = Field(default=0, description="Number of deaths under this dispatch plan")
-    coverage_gaps: List[Dict[str, Any]] = Field(default_factory=list, description="Periods with no unit within 10 min of a zone")
-
-
-class DispatcherState(BaseModel):
-    """Full environment state exposed via /state endpoint."""
-
-    episode_id: str = Field(..., description="Unique episode identifier")
-    step_count: int = Field(default=0, description="Current step")
-    city_id: str = Field(default="canonical", description="City topology identifier")
-    shift_start_time: str = Field(default="", description="Simulated shift start")
-    total_calls_received: int = Field(default=0, description="Total calls this episode")
-    total_calls_resolved: int = Field(default=0, description="Total calls resolved this episode")
-    fatalities: int = Field(default=0, description="Deaths so far")
-    city_event_triggered: bool = Field(default=False, description="Whether a city event fired")
-    event_type: Optional[str] = Field(default=None, description="Type of city event")

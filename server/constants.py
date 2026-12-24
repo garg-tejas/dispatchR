@@ -10,14 +10,6 @@ DEADLINES = {
     "false_alarm": float("inf"),
 }
 
-# Call severity base weights for oracle prioritization
-SEVERITY_WEIGHTS = {
-    "cardiac": 1.0,
-    "trauma": 0.7,
-    "fire": 0.5,
-    "false_alarm": 0.0,
-}
-
 # 20-node canonical city topology
 # 5 zones x 4 nodes each
 CANONICAL_CITY_EDGES: List[Tuple[int, int, Dict[str, Any]]] = [
@@ -94,15 +86,10 @@ DEFAULT_UNITS = [
 MAX_STEPS = 80
 MUTUAL_AID_BUDGET = 2
 
-# Time-of-day traffic multipliers
-TRAFFIC_MULTIPLIERS = {
-    "morning": 1.2,
-    "midday": 1.0,
-    "evening": 1.5,
-    "night": 0.8,
-}
+# Chance per status update that a unit's radio goes silent for 2-3 steps
+RADIO_DELAY_PROB = 0.10
 
-# Coverage threshold (minutes)
+# A zone is covered if an idle unit can reach every node in it within this many minutes
 COVERAGE_THRESHOLD = 10
 
 # Curriculum phases

@@ -1,4 +1,4 @@
-"""City graph builder and Dijkstra oracle for DispatchR."""
+"""City road network with Dijkstra shortest paths for DispatchR."""
 
 import json
 from pathlib import Path
@@ -17,9 +17,20 @@ class CityGraph:
         for u, v, data in CANONICAL_CITY_EDGES:
             self.graph.add_edge(u, v, **data)
         self._precompute_paths()
+        self._undisrupted_lengths = self._path_lengths
+
+    def reset(self) -> None:
+        """Undo road disruptions from the previous episode."""
+        changed = False
+        for u, v, data in CANONICAL_CITY_EDGES:
+            if self.graph[u][v]["weight"] != data["weight"]:
+                self.graph[u][v]["weight"] = data["weight"]
+                changed = True
+        if changed:
+            self._precompute_paths()
 
     def _precompute_paths(self) -> None:
-        """Pre-compute all-pairs shortest path lengths for O(1) oracle lookups."""
+        """Pre-compute all-pairs shortest path lengths for O(1) lookups."""
         self._path_lengths: Dict[int, Dict[int, float]] = {}
         self._paths: Dict[int, Dict[int, List[int]]] = {}
         for source in self.graph.nodes():
@@ -80,58 +91,10 @@ class CityGraph:
         """Return all nodes reachable within threshold minutes."""
         return [n for n, d in self._path_lengths.get(origin, {}).items() if d <= threshold]
 
-    def oracle_assignment(
-        self,
-        calls: List[Dict[str, Any]],
-        idle_units: List[Dict[str, Any]],
-    ) -> Dict[int, int]:
-        """Compute optimal unit->call assignment with perfect information.
+    def reference_time(self, station_nodes: List[int], destination: int) -> float:
+        """Travel time from the nearest home station on undisrupted roads.
 
-        Greedy assignment by severity / remaining_time.
-        Returns: {call_id: unit_id}
-
-        NOTE: This is an approximation. Unit locations are taken from the
-        ``idle_units`` argument (typically episode-start locations), not the
-        unit's live location when the call was received. For late-episode calls
-        this makes the oracle slightly optimistic or pessimistic compared to a
-        true per-step oracle. This is a known limitation; see Issue #1.
+        Used to normalise response times. It is a fixed yardstick, not an
+        optimal schedule: a unit staged close by can beat it.
         """
-        from .constants import DEADLINES, SEVERITY_WEIGHTS
-
-        if not calls or not idle_units:
-            return {}
-
-        assignments: Dict[int, int] = {}
-        used_units: set = set()
-
-        scored_calls = []
-        for call in calls:
-            call_type = call.get("call_type", "trauma")
-            base_deadline = DEADLINES.get(call_type, 12)
-            effective_deadline = call.get("effective_deadline", base_deadline)
-            severity = SEVERITY_WEIGHTS.get(call_type, 0.5)
-            time_elapsed = call.get("time_elapsed", 0)
-            remaining = max(1, effective_deadline - time_elapsed)
-            urgency = severity / remaining
-            scored_calls.append((urgency, call))
-
-        scored_calls.sort(reverse=True, key=lambda x: x[0])
-
-        for _, call in scored_calls:
-            call_id = call["call_id"]
-            location = call["location"]
-            best_unit = None
-            best_time = float("inf")
-            for unit in idle_units:
-                uid = unit["unit_id"]
-                if uid in used_units:
-                    continue
-                t = self.travel_time(unit["location"], location)
-                if t < best_time:
-                    best_time = t
-                    best_unit = uid
-            if best_unit is not None:
-                assignments[call_id] = best_unit
-                used_units.add(best_unit)
-
-        return assignments
+        return min(self._undisrupted_lengths[n][destination] for n in station_nodes)

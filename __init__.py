@@ -5,7 +5,6 @@ from models import (
     CallSummary,
     DispatchAction,
     DispatchObservation,
-    EpisodeGroundTruth,
     HospitalStatus,
     UnitStatus,
 )
@@ -16,6 +15,5 @@ __all__ = [
     "CallSummary",
     "UnitStatus",
     "HospitalStatus",
-    "EpisodeGroundTruth",
     "EmergencyDispatcherClient",
 ]

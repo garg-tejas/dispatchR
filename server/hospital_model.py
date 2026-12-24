@@ -64,6 +64,7 @@ class HospitalModel:
 
     def reset(self) -> None:
         for h in self.hospitals.values():
+            h.rng = self.rng  # pick up a reseeded generator
             h.reset()
 
     def get_statuses(self) -> List[Dict[str, Any]]:

@@ -8,10 +8,13 @@ from .constants import DEADLINES, NODE_ZONES
 
 
 class CallGenerator:
-    """Generate emergency calls with Poisson arrivals and hidden state."""
+    """Generate emergency calls with Poisson-distributed gaps and hidden state."""
 
     def __init__(self, rng: Optional[np.random.Generator] = None):
         self.rng = rng or np.random.default_rng()
+        # Separate stream so that verifying a call never changes which calls come next.
+        self.verify_rng = self.rng.spawn(1)[0]
+        self.calls_per_shift = 999
         self.call_counter = 0
         self.active_calls: List[Dict[str, Any]] = []
         self.resolved_calls: List[Dict[str, Any]] = []
@@ -37,7 +40,7 @@ class CallGenerator:
         self.calls_per_shift = calls_per_shift
 
     def next_call_time(self, current_step: int) -> int:
-        """Sample next call arrival via Poisson process."""
+        """Sample the next arrival: a Poisson-distributed gap plus one step."""
         if self.call_counter >= self.calls_per_shift:
             return float("inf")  # No more calls this episode
         lambdas = {"warmup": 8, "learning": 5, "advanced": 4, "expert": 3}
@@ -110,7 +113,10 @@ class CallGenerator:
         # Panic modifier (hidden) - apply per-zone bias
         base_panic = self._sample_panic_modifier()
         zone_bias = self.caller_bias_by_zone.get(zone, 1.0)
-        panic_modifier = base_panic * zone_bias
+        # Real emergencies with tighter deadlines sound worse on the phone, but
+        # caller temperament and neighbourhood bias blur the signal.
+        urgency = 1.0 if is_false_alarm else 1.0 / severity_modifier
+        panic_modifier = base_panic * zone_bias * urgency
         caller_tone = self._panic_to_tone(panic_modifier)
 
         # Ghost calls have perfect mimicry
@@ -130,7 +136,10 @@ class CallGenerator:
             "assigned_unit": None,
             "resolved": False,
             "fatality": False,
+            "time_arrived": None,
             "time_resolved": None,
+            "verification": None,
+            "dispatch_rewarded": False,
             # Hidden fields
             "severity_modifier": severity_modifier,
             "panic_modifier": panic_modifier,
@@ -144,7 +153,9 @@ class CallGenerator:
     def tick(self, step: int) -> List[str]:
         """Advance active calls by one step. Resolved calls are already removed by resolve_call()."""
         for call in self.active_calls:
-            call["time_elapsed"] = step - call["time_received"]
+            # The clock stops when help reaches the patient, not when the scene clears.
+            end = step if call.get("time_arrived") is None else call["time_arrived"]
+            call["time_elapsed"] = end - call["time_received"]
         # Decrement heatwave countdown per-step (not per-call)
         if self.heatwave_active > 0:
             self.heatwave_active -= 1
@@ -174,29 +185,37 @@ class CallGenerator:
                 "caller_tone": call["caller_tone"],
                 "time_elapsed": call["time_elapsed"],
                 "assigned_unit": call["assigned_unit"],
+                "verification": call.get("verification"),
             })
         return summaries
 
+    def mark_arrived(self, call_id: int, step: int) -> None:
+        """Record the first unit arrival at a call."""
+        for call in self.active_calls:
+            if call["call_id"] == call_id and call.get("time_arrived") is None:
+                call["time_arrived"] = step
+
+    def release_unit(self, unit_id: int) -> None:
+        """Return a unit's call to the pending list, e.g. after a breakdown or reroute."""
+        for call in self.active_calls:
+            if call["assigned_unit"] == unit_id:
+                call["assigned_unit"] = None
+
     def verify_call(self, call_id: int) -> str:
-        """Run background check on a call. Returns confidence level."""
+        """Run a background check on a call. Returns a noisy confidence level.
+
+        Ghost calls and false alarms score lower on average than real calls.
+        """
         for call in self.active_calls:
             if call["call_id"] == call_id:
-                if call["is_ghost"]:
-                    # Ghost: biased toward medium/low confidence
-                    p = self.rng.random()
-                    if p < 0.40:
-                        return "high"
-                    elif p < 0.75:
-                        return "medium"
-                    else:
-                        return "low"
+                not_real = call["is_ghost"] or call["is_false_alarm"]
+                p_high, p_medium = (0.40, 0.35) if not_real else (0.80, 0.15)
+                roll = self.verify_rng.random()
+                if roll < p_high:
+                    call["verification"] = "high"
+                elif roll < p_high + p_medium:
+                    call["verification"] = "medium"
                 else:
-                    # Real call: biased toward high confidence
-                    p = self.rng.random()
-                    if p < 0.80:
-                        return "high"
-                    elif p < 0.95:
-                        return "medium"
-                    else:
-                        return "low"
-        return "unknown"  # call not found — should not happen in normal play
+                    call["verification"] = "low"
+                return call["verification"]
+        return "unknown"

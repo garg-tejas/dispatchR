@@ -7,10 +7,9 @@ Provides a fast, deterministic heuristic dispatcher that can be used as:
 """
 
 import json
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List
 
 from .city_graph import CityGraph
-from .constants import DEADLINES, SEVERITY_WEIGHTS
 
 # Singleton city graph for fast distance lookups
 _CITY_GRAPH = CityGraph()

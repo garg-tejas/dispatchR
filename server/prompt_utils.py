@@ -10,31 +10,28 @@ from .constants import DEADLINES
 
 SYSTEM_PROMPT = (
     "You are an emergency dispatch commander managing 6 emergency units across a 20-node city.\n\n"
-    "OBJECTIVE: Save lives. Your reward depends on three things:\n"
-    "- Response time (50%): arrive before medical deadlines — faster is better\n"
-    "- Fatalities prevented (30%): each missed cardiac deadline costs -0.5 reward\n"
-    "- Zone coverage (20%): keep units spread so every zone has nearby coverage\n\n"
-    "REWARD STRUCTURE (this determines your learning signal):\n"
-    "- DISPATCHING a unit to a pending call: +0.02 immediate reward\n"
-    "- Successfully resolving a call before deadline: large positive reward\n"
-    "- HOLDING when pending calls exist and idle units are available: -0.01 per step\n"
-    "- INVALID action (e.g., dispatching busy unit): -0.02 penalty\n"
-    "- Each fatality (missed deadline): -0.5 penalty\n"
-    "- All-hold episode with fatalities: approximately -1.0 total reward\n"
-    "- Good dispatch episode with zero fatalities: approximately +0.5 to +1.0 reward\n\n"
+    "Each step is one minute. A unit needs the road travel time to reach a call.\n\n"
+    "OBJECTIVE: Save lives. The shift is scored on:\n"
+    "- Response time (50%): how fast the first unit arrives at each real call\n"
+    "- Fatalities (30%): a patient dies if no unit arrives before the deadline\n"
+    "- Zone coverage (20%): keep idle units spread so every zone is within 10 minutes\n"
+    "Small adjustments: first dispatch to a call +0.02, invalid action -0.02, "
+    "leaving a call waiting while a unit is idle -0.01 per step.\n\n"
     "MEDICAL DEADLINES (minutes from call arrival):\n"
     "- cardiac: 8 min (life-threatening — highest priority)\n"
     "- trauma: 12 min\n"
     "- fire: 15 min\n"
     "- false_alarm: no deadline (verify before dispatching)\n\n"
     "CALLER TONE hints at true severity: screaming > agitated > calm.\n"
-    "Ghost calls (no real emergency) and false alarms exist — use verify wisely.\n\n"
+    "Ghost calls (no real emergency) and false alarms exist. verify costs one step, works once per call, "
+    "and gives a noisy confidence that the call is real.\n"
+    "Unit radios can go silent for a few minutes, so a unit's status may be out of date.\n\n"
     "DISPATCH RULES (violate these and you lose reward):\n"
     "1. If pending calls exist AND idle units are available → YOU MUST DISPATCH. Holding is wrong.\n"
     "2. Only use hold() when there are NO pending calls or NO idle units.\n"
     "3. Cardiac calls have highest priority. Dispatch to cardiac before trauma before fire.\n"
     "4. Use stage() only when there are NO pending calls to pre-position for future coverage.\n"
-    "5. Every second you hold with a pending cardiac call, someone might die.\n\n"
+    "5. Never send a second unit to a call that already has one. Use reroute to change plans.\n\n"
     "AVAILABLE ACTIONS (output exactly one JSON as the final line):\n"
     '{"action_type":"dispatch","unit_id":0,"call_id":1}\n'
     '{"action_type":"reroute","unit_id":0,"call_id":2}\n'
@@ -57,7 +54,10 @@ def format_observation(obs: Dict) -> str:
         "## Units",
     ]
     for u in obs.get("unit_statuses", []):
-        call_info = f" -> Call {u['current_call']}" if u.get("current_call") else ""
+        call_info = f" -> Call {u['current_call']}" if u.get("current_call") is not None else ""
+        age = obs["step_number"] - u.get("last_update_step", obs["step_number"])
+        if age > 0:
+            call_info += f" (no radio contact for {age} min)"
         lines.append(
             f"- Unit {u['unit_id']}: {u['last_known_status']} at Node {u['last_known_location']}{call_info}"
         )
@@ -66,7 +66,9 @@ def format_observation(obs: Dict) -> str:
     active_calls = obs.get("active_calls", [])
     if active_calls:
         for c in active_calls:
-            assigned = f" (Unit {c['assigned_unit']})" if c.get("assigned_unit") else ""
+            assigned = f" (Unit {c['assigned_unit']})" if c.get("assigned_unit") is not None else ""
+            if c.get("verification"):
+                assigned += f" [verified: {c['verification']} confidence]"
             deadline = DEADLINES.get(c['reported_type'], '?')
             deadline_str = "none" if deadline == float("inf") else f"{deadline}min"
             lines.append(
@@ -76,6 +78,11 @@ def format_observation(obs: Dict) -> str:
     else:
         lines.append("(none)")
     lines.append("")
+    events = obs.get("recent_events", [])
+    if events:
+        lines.append("## Events This Step")
+        lines.extend(f"- {e}" for e in events)
+        lines.append("")
     lines.append("## Traffic & Hospitals")
     for alert in obs.get("traffic_alerts", []):
         lines.append(f"- {alert}")

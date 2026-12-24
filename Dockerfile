@@ -33,7 +33,7 @@ ENV ENABLE_WEB_INTERFACE=true
 COPY --chown=user pyproject.toml .
 RUN pip install --no-cache-dir --user \
     "openenv-core[core]>=0.2.3" \
-    "numpy>=1.24.0" \
+    "numpy>=1.25.0" \
     "networkx>=3.0" \
     "pydantic>=2.0" \
     "jmespath>=1.1.0" \

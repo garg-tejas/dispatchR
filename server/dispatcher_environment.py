@@ -1,40 +1,52 @@
 """Dispatcher environment: core reset/step loop for DispatchR."""
 
-import re
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 from uuid import uuid4
 
 import numpy as np
 
-from openenv.core import Environment
 from openenv.core.env_server.types import State
 
 from .adversarial_designer import AdversarialCityDesigner
 from .call_generator import CallGenerator
 from .city_graph import CityGraph
-from .constants import COVERAGE_THRESHOLD, DEFAULT_UNITS, MAX_STEPS, MUTUAL_AID_BUDGET, NODE_ZONES
+from .constants import (
+    COVERAGE_THRESHOLD,
+    CURRICULUM_PHASES,
+    DEFAULT_UNITS,
+    MAX_STEPS,
+    MUTUAL_AID_BUDGET,
+    NODE_ZONES,
+    RADIO_DELAY_PROB,
+)
 from .curriculum import CurriculumController
 from .event_scheduler import EventScheduler
 from .hospital_model import HospitalModel
 from .log_manager import LogManager
+from .reward import RewardComputer
 from .traffic_model import TrafficModel
 from .unit_model import RadioDelayBuffer, Unit
 
 
-class DispatcherEnvironment(Environment):
-    """Full emergency dispatch environment with hidden state and POMDP mechanics."""
+# Per-step shaping. Only the first dispatch to a call earns anything, so there is
+# no action an agent can repeat to farm reward.
+DISPATCH_BONUS = 0.02
+INVALID_PENALTY = 0.02
+STALL_PENALTY = 0.01
 
-    SUPPORTS_CONCURRENT_SESSIONS: bool = True
+
+class DispatcherEnvironment:
+    """Emergency dispatch simulator with hidden state. One step is one minute."""
 
     def __init__(self, seed: Optional[int] = None):
         self.rng = np.random.default_rng(seed)
         self.city_graph = CityGraph()
-        self.traffic_model = TrafficModel(self.city_graph.edges())
+        self.traffic_model = TrafficModel()
         self.call_generator = CallGenerator(rng=self.rng)
         self.hospital_model = HospitalModel(rng=self.rng)
         self.event_scheduler = EventScheduler(rng=self.rng)
         self.log_manager = LogManager()
-        self.radio_buffer = RadioDelayBuffer(delay_prob=0.10, min_delay=2, max_delay=3, rng=self.rng)
+        self.radio_buffer = RadioDelayBuffer(delay_prob=RADIO_DELAY_PROB, min_delay=2, max_delay=3, rng=self.rng)
 
         self.units: List[Unit] = []
         self.mutual_aid_used = 0
@@ -50,11 +62,12 @@ class DispatcherEnvironment(Environment):
         # Radio delay: track last known status per unit (unit_id -> status dict)
         self._last_known_statuses: Dict[int, Dict[str, Any]] = {}
 
-        # Snapshot unit start locations for oracle time computation
-        self._unit_start_locations: Dict[int, int] = {}
+        # Unit reports held back while a unit's radio is silent
+        self._held_events: Dict[int, List[str]] = {}
 
-        # Per-step coverage accumulator (time-averaged coverage score)
-        self._covered_steps = 0
+        # Sum of per-step coverage fractions
+        self._coverage_total = 0.0
+        self.last_result: Dict[str, Any] = {}
 
         # Step-level validity tracking (anti-hacking / action quality)
         self._valid_action_count = 0
@@ -62,25 +75,42 @@ class DispatcherEnvironment(Environment):
         self._hold_count = 0
         self._dispatch_count = 0
 
-        # Per-step dense reward accumulator (added to episode reward)
+        # Shaping accumulated over the episode, paid out with the final reward
         self._step_reward_accumulator = 0.0
 
         self._state = State(episode_id=str(uuid4()), step_count=0)
+        self._split_streams()
 
     def reseed(self, seed: int) -> None:
-        """Propagate a new RNG seed to all sub-components for deterministic replay."""
+        """Reseed every sub-component for deterministic replay."""
         self.rng = np.random.default_rng(seed)
-        self.call_generator.rng = self.rng
-        self.hospital_model.rng = self.rng
-        self.event_scheduler.rng = self.rng
-        self.radio_buffer.rng = self.rng
-        self.adversarial_designer.rng = self.rng
+        self._split_streams()
+
+    def _split_streams(self) -> None:
+        """Give each subsystem its own random stream.
+
+        With one shared stream, any action that consumed a random number changed
+        which calls arrived later. Separate streams keep the incoming calls
+        identical for a given seed, so policies can be compared like for like.
+        """
+        (
+            self.rng,
+            self.call_generator.rng,
+            self.call_generator.verify_rng,
+            self.hospital_model.rng,
+            self.event_scheduler.rng,
+            self.radio_buffer.rng,
+            self.adversarial_designer.rng,
+            self._unit_rng,
+        ) = self.rng.spawn(8)
 
     def reset(self, difficulty: str = "warmup") -> Dict[str, Any]:
         """Reset environment for a new episode."""
         # Use curriculum-controlled difficulty if not explicitly overridden
         if difficulty == "curriculum":
             difficulty = self.curriculum.phase
+        if difficulty not in CURRICULUM_PHASES:
+            raise ValueError(f"Unknown difficulty {difficulty!r}; choose from {list(CURRICULUM_PHASES)}")
         self.difficulty = difficulty
         self.step_count = 0
         self.mutual_aid_used = 0
@@ -90,44 +120,39 @@ class DispatcherEnvironment(Environment):
         self._state = State(episode_id=str(uuid4()), step_count=0)
 
         # Reset subsystems
+        self.city_graph.reset()
         self.units = [Unit(**u) for u in DEFAULT_UNITS]
         self.call_generator.reset(difficulty)
         self.hospital_model.reset()
         self.log_manager.reset()
         self.radio_buffer.reset()
         self.traffic_model.clear_accidents()
-        self.traffic_model.set_time_of_day("midday")
 
         # Configure call generator from curriculum
-        from .constants import CURRICULUM_PHASES
-        phase = CURRICULUM_PHASES.get(difficulty, CURRICULUM_PHASES["warmup"])
+        phase = CURRICULUM_PHASES[difficulty]
         self.call_generator.configure(
             false_alarm_rate=phase["false_alarm_rate"],
             panic_range=phase["panic_range"],
             ghost_rate=phase["ghost_rate"],
-            calls_per_shift=phase.get("calls_per_shift", 999),
+            calls_per_shift=phase["calls_per_shift"],
         )
 
         # Randomize caller bias per zone per episode
-        zones = set(NODE_ZONES.values())
+        # (sorted: set order of strings changes between Python processes)
+        zones = sorted(set(NODE_ZONES.values()))
         self.call_generator.caller_bias_by_zone = {
             z: float(self.rng.uniform(0.7, 1.3)) for z in zones
         }
 
-        # Apply adversarial bias from weakness tracker
-        adversarial_bias = self.adversarial_designer.get_bias()
-
         # Configure events from curriculum
         self.event_scheduler.reset(event_prob=phase["event_prob"])
 
-        # Schedule first call with adversarial bias
+        # Schedule first call
         self._next_call_step = self.call_generator.next_call_time(0)
 
-        # Snapshot start locations for oracle time computation
-        self._unit_start_locations = {u.unit_id: u.location for u in self.units}
-
-        # Reset per-step coverage accumulator
-        self._covered_steps = 0
+        self._held_events.clear()
+        self._coverage_total = 0.0
+        self.last_result = {}
 
         # Reset validity tracking
         self._valid_action_count = 0
@@ -142,74 +167,56 @@ class DispatcherEnvironment(Environment):
         for u in self.units:
             self._last_known_statuses[u.unit_id] = u.get_observable_status()
 
-        # Disable radio delay during training to prevent false-negative feedback
-        self.radio_buffer.delay_prob = 0.0
-
         # Initial observation
         return self._build_observation(reward=0.0)
 
     def set_full_visibility(self, enabled: bool = True) -> None:
-        """Enable/disable full observability for demo/eval/diagnose.
-
-        When enabled:
-        - Radio delay is disabled (status updates are immediate)
-        - Last known statuses are seeded with true current statuses
-        """
+        """Turn radio delay off (or back on). The setting survives ``reset()``."""
         if enabled:
             self.radio_buffer.delay_prob = 0.0
             for u in self.units:
                 self._last_known_statuses[u.unit_id] = u.get_observable_status()
         else:
-            self.radio_buffer.delay_prob = 0.10
+            self.radio_buffer.delay_prob = RADIO_DELAY_PROB
 
     def step(self, action: Dict[str, Any]) -> Dict[str, Any]:
         """Execute one dispatch step."""
         if self._episode_ended:
-            return self._build_observation(reward=0.0, done=True)
+            return self._build_observation(reward=None, done=True)
 
         events: List[str] = []
 
         self.step_count += 1
         self._state.step_count = self.step_count
 
-        # Process agent action
-        action_events = self._process_action(action)
+        action_type = action.get("action_type")
+        action_events, valid = self._process_action(action)
         events.extend(action_events)
-
-        # Track action validity for anti-hacking metrics
-        action_type = action.get("action_type", "hold")
-        has_invalid = any(str(e).startswith("Invalid") for e in action_events)
-        if has_invalid:
+        if not valid:
             self._invalid_action_count += 1
         elif action_type == "hold":
             self._hold_count += 1
-        elif action_type == "dispatch" and not has_invalid:
+        else:
             self._valid_action_count += 1
-            self._dispatch_count += 1
-        elif action_type in ("reroute", "stage", "divert", "request_mutual_aid", "verify", "log"):
-            self._valid_action_count += 1
+            if action_type == "dispatch":
+                self._dispatch_count += 1
 
         # Advance units
         for unit in self.units:
-            unit_events = unit.tick(self.city_graph, self.rng)
-            events.extend(unit_events)
-            # Track call arrivals and resolve calls when units clear them
-            _ARRIVED_RE = re.compile(r"arrived at call (\d+)")
-            _CLEARED_RE = re.compile(r"cleared call (\d+)")
-            for evt in unit_events:
-                m = _ARRIVED_RE.search(evt)
-                if m:
-                    call_id = int(m.group(1))
-                    for c in self.call_generator.active_calls:
-                        if c["call_id"] == call_id:
-                            c["time_arrived"] = self.step_count
-                            break
-                m = _CLEARED_RE.search(evt)
-                if m:
-                    call_id = int(m.group(1))
-                    self.call_generator.resolve_call(call_id, self.step_count)
-            # Submit status to radio buffer
+            call_id = unit.current_call
+            before = unit.status
+            unit_events = unit.tick(self.city_graph, self._unit_rng)
+            if before == "en_route" and unit.status == "on_scene":
+                self.call_generator.mark_arrived(call_id, self.step_count)
+            elif before == "on_scene" and unit.status == "returning":
+                self.call_generator.resolve_call(call_id, self.step_count)
             self.radio_buffer.submit(self.step_count, unit.get_observable_status())
+            # A silent unit cannot report events either
+            held = self._held_events.setdefault(unit.unit_id, [])
+            held.extend(unit_events)
+            if not self.radio_buffer.is_silent(unit.unit_id, self.step_count):
+                events.extend(held)
+                held.clear()
 
         # Release delayed radio updates -> update last known statuses
         released = self.radio_buffer.release(self.step_count)
@@ -256,18 +263,13 @@ class DispatcherEnvironment(Environment):
                 new_arrivals.append(aid)
         self._mutual_aid_arrivals = new_arrivals
 
-        # Mark fatalities for calls that exceeded deadline.
-        # Must check BOTH active and resolved calls because a call can be
-        # resolved (cleared) after its deadline has already passed.
-        for call in self.call_generator.active_calls + self.call_generator.resolved_calls:
-            if call.get("fatality"):
-                continue
-            if call["time_elapsed"] > call.get("effective_deadline", float("inf")):
+        # A patient dies if no unit has arrived by the deadline. time_elapsed
+        # stops at arrival, so time spent on scene does not count.
+        for call in self.call_generator.active_calls:
+            if call["time_elapsed"] > call["effective_deadline"]:
                 call["fatality"] = True
 
-        # Accumulate coverage score per-step (time-averaged)
-        if self._compute_coverage(self.units) == 1.0:
-            self._covered_steps += 1
+        self._coverage_total += self._compute_coverage()
 
         # Check episode end
         done = False
@@ -275,44 +277,15 @@ class DispatcherEnvironment(Environment):
         if self.step_count >= MAX_STEPS:
             done = True
             self._episode_ended = True
-            # Compute episode reward
-            from .reward import RewardComputer
-            rc = RewardComputer(self.city_graph)
             gt = self.get_ground_truth()
-            coverage_score = self._covered_steps / self.step_count if self.step_count > 0 else 1.0
-            result = rc.compute_episode_reward(
+            result = RewardComputer(self.city_graph).compute_episode_reward(
                 calls=gt["calls"],
-                units=self.units,
-                oracle_assignments=gt["optimal_assignments"],
-                unit_start_locations=self._unit_start_locations,
-                coverage_score=coverage_score,
+                station_nodes=[u["location"] for u in DEFAULT_UNITS],
+                coverage_score=gt["coverage_score"],
             )
-            # Start from base reward (includes perfect-run bonus if earned)
-            reward = result["total_reward"]
-
-            # Add per-step dense reward accumulator
-            reward += self._step_reward_accumulator
-
-            # Apply action-validity shaping (anti-hacking layer)
-            # Valid actions are rewarded; invalid actions and excessive holding are penalized
-            validity_bonus = 0.0
-            invalidity_penalty = 0.0
-            idle_penalty = 0.0
-            total_actions = self._valid_action_count + self._invalid_action_count + self._hold_count
-            if total_actions > 0:
-                validity_bonus = (self._valid_action_count / total_actions) * 0.05
-                invalidity_penalty = (self._invalid_action_count / total_actions) * 0.05
-                idle_penalty = (self._hold_count / total_actions) * 0.10
-                reward = reward + validity_bonus - invalidity_penalty - idle_penalty
-                # Do NOT floor at 0 — negative rewards are essential learning signal
-                # for the agent to understand that inaction has consequences.
-
-            # Attach step-level metrics to result for inspection
-            result["validity_bonus"] = validity_bonus if total_actions > 0 else 0.0
-            result["invalidity_penalty"] = invalidity_penalty if total_actions > 0 else 0.0
-            result["idle_penalty"] = idle_penalty if total_actions > 0 else 0.0
-            result["valid_action_rate"] = self._valid_action_count / total_actions if total_actions > 0 else 0.0
-            result["dispatch_rate"] = self._dispatch_count / total_actions if total_actions > 0 else 0.0
+            result["shaping"] = self._step_reward_accumulator
+            reward = result["total_reward"] = result["episode_reward"] + self._step_reward_accumulator
+            self.last_result = result
 
             # Update curriculum and adversarial designer
             # Skip internal curriculum when training script manages difficulty externally
@@ -333,122 +306,107 @@ class DispatcherEnvironment(Environment):
         obs = self._build_observation(reward=reward, done=done, events=events)
         return obs
 
-    def _process_action(self, action: Dict[str, Any]) -> List[str]:
-        """Process a dispatch action. Returns events.
+    def _process_action(self, action: Dict[str, Any]) -> Tuple[List[str], bool]:
+        """Apply an action. Returns (events, was the action valid)."""
+        action_type = action.get("action_type")
+        handler = {
+            "dispatch": self._do_dispatch,
+            "reroute": self._do_reroute,
+            "verify": self._do_verify,
+            "stage": self._do_stage,
+            "request_mutual_aid": self._do_mutual_aid,
+            "divert": self._do_divert,
+            "log": self._do_log,
+            "hold": lambda _: ("Hold. No action taken.", True),
+        }.get(action_type if isinstance(action_type, str) else None)
+        if handler is None:
+            message, valid = f"Invalid action type: {action_type!r}", False
+        else:
+            message, valid = handler(action)
 
-        Also applies per-step dense reward shaping:
-        +0.02  valid dispatch (immediate positive feedback)
-        -0.02  invalid action (discourage errors)
-        -0.01  hold when pending calls exist (discourage inaction)
-        """
-        events = []
-        action_type = action.get("action_type", "hold")
-        pending_calls = [c for c in self.call_generator.active_calls if c.get("assigned_unit") is None]
+        if not valid:
+            self._step_reward_accumulator -= INVALID_PENALTY
+        elif action_type in ("hold", "log", "stage", "divert") and self._can_dispatch():
+            # Anything that leaves a caller waiting while a unit sits idle is stalling
+            self._step_reward_accumulator -= STALL_PENALTY
+        return [message], valid
 
-        if action_type == "dispatch":
-            uid = action.get("unit_id")
-            cid = action.get("call_id")
-            unit = self._get_unit(uid)
-            call = self._get_call(cid)
-            if unit and call and unit.is_available():
-                path = self.city_graph.path(unit.location, call["location"])
-                unit.dispatch(cid, call["location"], path, call_type=call.get("call_type", "trauma"))
-                call["assigned_unit"] = uid
-                events.append(f"Dispatched Unit {uid} to Call {cid}")
-                self._step_reward_accumulator += 0.02
-            else:
-                events.append(f"Invalid dispatch: unit {uid} or call {cid} unavailable")
-                self._step_reward_accumulator -= 0.02
+    def _can_dispatch(self) -> bool:
+        """True if the agent can see both an idle unit and an unassigned call."""
+        waiting = any(c["assigned_unit"] is None for c in self.call_generator.get_active())
+        return waiting and any(
+            s["last_known_status"] == "idle" for s in self._last_known_statuses.values()
+        )
 
-        elif action_type == "reroute":
-            uid = action.get("unit_id")
-            cid = action.get("call_id")
-            unit = self._get_unit(uid)
-            call = self._get_call(cid)
-            if unit and call and unit.status == "en_route":
-                path = self.city_graph.path(unit.location, call["location"])
-                unit.reroute(cid, call["location"], path, call_type=call.get("call_type", "trauma"))
-                call["assigned_unit"] = uid
-                events.append(f"Rerouted Unit {uid} to Call {cid}")
-                self._step_reward_accumulator += 0.01
-            else:
-                events.append(f"Invalid reroute: unit {uid} not en_route")
-                self._step_reward_accumulator -= 0.02
+    def _do_dispatch(self, action: Dict[str, Any]) -> Tuple[str, bool]:
+        uid, cid = action.get("unit_id"), action.get("call_id")
+        unit, call = self._get_unit(uid), self._get_call(cid)
+        if not unit or not call or not unit.is_available():
+            return f"Invalid dispatch: unit {uid} or call {cid} unavailable", False
+        if call["assigned_unit"] is not None:
+            return f"Invalid dispatch: call {cid} already has unit {call['assigned_unit']}", False
+        unit.dispatch(cid, call["location"], self.city_graph.path(unit.location, call["location"]), call_type=call["call_type"])
+        call["assigned_unit"] = uid
+        if not call["dispatch_rewarded"]:
+            call["dispatch_rewarded"] = True
+            self._step_reward_accumulator += DISPATCH_BONUS
+        return f"Dispatched Unit {uid} to Call {cid}", True
 
-        elif action_type == "verify":
-            cid = action.get("call_id")
-            call = self._get_call(cid)
-            if call:
-                confidence = self.call_generator.verify_call(cid)
-                events.append(f"Verified Call {cid}: {confidence} confidence")
-                self._step_reward_accumulator += 0.01
-            else:
-                events.append(f"Invalid verify: call {cid} not found")
-                self._step_reward_accumulator -= 0.02
+    def _do_reroute(self, action: Dict[str, Any]) -> Tuple[str, bool]:
+        uid, cid = action.get("unit_id"), action.get("call_id")
+        unit, call = self._get_unit(uid), self._get_call(cid)
+        if not unit or not call or unit.status != "en_route":
+            return f"Invalid reroute: unit {uid} not en_route or call {cid} unavailable", False
+        if call["assigned_unit"] is not None:
+            return f"Invalid reroute: call {cid} already has unit {call['assigned_unit']}", False
+        self.call_generator.release_unit(uid)  # the old call goes back to pending
+        unit.reroute(cid, call["location"], self.city_graph.path(unit.location, call["location"]), call_type=call["call_type"])
+        call["assigned_unit"] = uid
+        return f"Rerouted Unit {uid} to Call {cid}", True
 
-        elif action_type == "stage":
-            uid = action.get("unit_id")
-            loc = action.get("location_node")
-            unit = self._get_unit(uid)
-            valid_node = loc is not None and loc in self.city_graph.nodes()
-            if unit and unit.is_available() and valid_node:
-                path = self.city_graph.path(unit.location, loc)
-                unit.stage(loc, path)
-                events.append(f"Staged Unit {uid} to Node {loc}")
-                self._step_reward_accumulator += 0.01
-            else:
-                events.append(f"Invalid stage: unit {uid} unavailable or invalid location {loc}")
-                self._step_reward_accumulator -= 0.02
+    def _do_verify(self, action: Dict[str, Any]) -> Tuple[str, bool]:
+        cid = action.get("call_id")
+        call = self._get_call(cid)
+        if not call:
+            return f"Invalid verify: call {cid} not found", False
+        if call["verification"] is not None:
+            return f"Invalid verify: call {cid} already verified", False
+        return f"Verified Call {cid}: {self.call_generator.verify_call(cid)} confidence", True
 
-        elif action_type == "request_mutual_aid":
-            if self.mutual_aid_used < MUTUAL_AID_BUDGET:
-                self.mutual_aid_used += 1
-                # Create external unit config, arriving in 6 steps
-                aid_unit_id = max(u.unit_id for u in self.units) + 1 if self.units else 100
-                self._mutual_aid_arrivals.append({
-                    "arrival_step": 6,
-                    "unit_config": {
-                        "unit_id": aid_unit_id,
-                        "location": 0,  # starts at downtown
-                        "speed": 1.0,
-                        "reliability": 0.90,
-                    },
-                })
-                events.append(f"Mutual aid requested. External Unit {aid_unit_id} arriving in 6 steps.")
-                self._step_reward_accumulator += 0.01
-            else:
-                events.append("Mutual aid budget exhausted")
-                self._step_reward_accumulator -= 0.02
+    def _do_stage(self, action: Dict[str, Any]) -> Tuple[str, bool]:
+        uid, loc = action.get("unit_id"), action.get("location_node")
+        unit = self._get_unit(uid)
+        if not unit or not unit.is_available() or loc not in self.city_graph.nodes():
+            return f"Invalid stage: unit {uid} unavailable or invalid location {loc}", False
+        unit.stage(loc, self.city_graph.path(unit.location, loc))
+        return f"Staged Unit {uid} to Node {loc}", True
 
-        elif action_type == "divert":
-            uid = action.get("unit_id")
-            hid = action.get("hospital_id")
-            unit = self._get_unit(uid)
-            hospital = self.hospital_model.get_hospital(hid)
-            if unit and hospital:
-                path = self.city_graph.path(unit.location, hospital.location)
-                unit.target_node = hospital.location
-                unit.path_remaining = path[1:] if len(path) > 1 else []
-                unit.status = "en_route"
-                events.append(f"Diverted Unit {uid} to Hospital {hid} ({hospital.name})")
-                self._step_reward_accumulator += 0.01
-            else:
-                events.append(f"Invalid divert: unit {uid} or hospital {hid}")
-                self._step_reward_accumulator -= 0.02
+    def _do_mutual_aid(self, action: Dict[str, Any]) -> Tuple[str, bool]:
+        if self.mutual_aid_used >= MUTUAL_AID_BUDGET:
+            return "Invalid mutual aid request: budget exhausted", False
+        self.mutual_aid_used += 1
+        # Count units still on the way, so two requests in a row get different ids
+        uid = max(u.unit_id for u in self.units) + len(self._mutual_aid_arrivals) + 1
+        self._mutual_aid_arrivals.append({
+            "arrival_step": 6,
+            "unit_config": {"unit_id": uid, "location": 0, "speed": 1.0, "reliability": 0.90},
+        })
+        return f"Mutual aid requested. External Unit {uid} arriving in 6 steps.", True
 
-        elif action_type == "hold":
-            events.append("Hold. No action taken.")
-            if pending_calls:
-                # Penalize holding when there are pending calls (urgency!)
-                self._step_reward_accumulator -= 0.01
+    def _do_divert(self, action: Dict[str, Any]) -> Tuple[str, bool]:
+        uid, hid = action.get("unit_id"), action.get("hospital_id")
+        unit, hospital = self._get_unit(uid), self.hospital_model.get_hospital(hid)
+        if not unit or not hospital or unit.status != "returning":
+            return f"Invalid divert: unit {uid} has not cleared a scene, or unknown hospital {hid}", False
+        unit.stage(hospital.location, self.city_graph.path(unit.location, hospital.location))
+        return f"Diverted Unit {uid} to Hospital {hid} ({hospital.name})", True
 
-        elif action_type == "log":
-            note = action.get("note", "")
-            if note:
-                self.log_manager.append(note)
-                events.append(f"Log: {note[:50]}")
-
-        return events
+    def _do_log(self, action: Dict[str, Any]) -> Tuple[str, bool]:
+        note = action.get("note")
+        if not note or not isinstance(note, str):
+            return "Invalid log: empty note", False
+        self.log_manager.append(note)
+        return f"Log: {note[:50]}", True
 
     def _get_unit(self, unit_id: Optional[int]) -> Optional[Unit]:
         if unit_id is None:
@@ -501,69 +459,35 @@ class DispatcherEnvironment(Environment):
     def state(self) -> State:
         return self._state
 
-    def _compute_coverage(self, units) -> float:
-        """Check if every zone has a unit within COVERAGE_THRESHOLD minutes."""
-        zones = set(NODE_ZONES.values())
-        if not zones:
-            return 1.0
-        covered_zones = set()
-        for zone in zones:
-            zone_nodes = [n for n, z in NODE_ZONES.items() if z == zone]
-            for unit in units:
-                if unit.status == "out_of_service":
-                    continue
-                for zn in zone_nodes:
-                    if self.city_graph.travel_time(unit.location, zn) <= COVERAGE_THRESHOLD:
-                        covered_zones.add(zone)
-                        break
-        return len(covered_zones) / len(zones)
+    def _compute_coverage(self) -> float:
+        """Fraction of zones with an idle unit within COVERAGE_THRESHOLD minutes.
+
+        Only idle units count: a unit working another call cannot respond.
+        """
+        idle = [u.location for u in self.units if u.is_available()]
+        zones: Dict[str, List[int]] = {}
+        for node, zone in NODE_ZONES.items():
+            zones.setdefault(zone, []).append(node)
+        covered = sum(
+            any(max(self.city_graph.travel_time(loc, n) for n in nodes) <= COVERAGE_THRESHOLD for loc in idle)
+            for nodes in zones.values()
+        )
+        return covered / len(zones)
 
     def get_ground_truth(self) -> Dict[str, Any]:
-        """Reveal ground truth at episode end."""
-        # Deduplicate: a call could theoretically appear in both lists
-        # during a race window between resolve_call() and tick().
-        seen_ids = set()
-        calls = []
-        for c in self.call_generator.active_calls + self.call_generator.resolved_calls:
-            cid = c["call_id"]
-            if cid in seen_ids:
-                continue
-            seen_ids.add(cid)
-            calls.append({
-                "call_id": cid,
-                "location": c["location"],
-                "call_type": c["call_type"],
-                "effective_deadline": c["effective_deadline"],
-                "severity_modifier": c["severity_modifier"],
-                "panic_modifier": c["panic_modifier"],
-                "is_false_alarm": c["is_false_alarm"],
-                "is_ghost": c["is_ghost"],
-                "time_elapsed": c["time_elapsed"],
-                "time_received": c.get("time_received", 0),
-                "resolved": c["resolved"],
-                "fatality": c.get("fatality", False),
-            })
-
-        oracle_assignments = self.city_graph.oracle_assignment(
-            calls=[c for c in self.call_generator.active_calls + self.call_generator.resolved_calls if not c.get("is_false_alarm", False) and not c.get("is_ghost", False)],
-            idle_units=[
-                {"unit_id": u.unit_id, "location": self._unit_start_locations.get(u.unit_id, u.location)}
-                for u in self.units
-            ],
+        """Hidden state and outcome metrics, for scoring and analysis."""
+        fields = (
+            "call_id", "location", "call_type", "effective_deadline", "severity_modifier",
+            "panic_modifier", "caller_tone", "is_false_alarm", "is_ghost", "time_elapsed",
+            "time_received", "time_arrived", "assigned_unit", "resolved", "fatality",
         )
-
-        # Compute average response time in minutes (graph travel time from
-        # assigned unit's start location to call location)
-        response_times = []
-        for c in calls:
-            if not c.get("is_false_alarm", False) and not c.get("is_ghost", False):
-                assigned_unit = c.get("assigned_unit")
-                if assigned_unit is not None:
-                    unit_loc = self._unit_start_locations.get(assigned_unit, 0)
-                    rt = self.city_graph.travel_time(unit_loc, c["location"])
-                    response_times.append(rt)
-
-        total_actions = self._valid_action_count + self._invalid_action_count + self._hold_count
+        calls = [
+            {k: c[k] for k in fields}
+            for c in self.call_generator.active_calls + self.call_generator.resolved_calls
+        ]
+        real = [c for c in calls if not c["is_false_alarm"] and not c["is_ghost"]]
+        waits = [c["time_arrived"] - c["time_received"] for c in real if c["time_arrived"] is not None]
+        total_actions = max(1, self._valid_action_count + self._invalid_action_count + self._hold_count)
 
         return {
             "calls": calls,
@@ -571,13 +495,13 @@ class DispatcherEnvironment(Environment):
             "caller_bias_by_zone": self.call_generator.caller_bias_by_zone,
             "hospital_capacity": {hid: h.capacity for hid, h in self.hospital_model.hospitals.items()},
             "city_event": self.event_scheduler.triggered_event,
-            "optimal_assignments": oracle_assignments,
-            "fatality_count": sum(1 for c in calls if c.get("fatality", False)),
-            # Step-level action quality metrics (for monitoring / judging)
-            "valid_action_rate": self._valid_action_count / total_actions if total_actions > 0 else 0.0,
-            "invalid_action_rate": self._invalid_action_count / total_actions if total_actions > 0 else 0.0,
-            "hold_rate": self._hold_count / total_actions if total_actions > 0 else 0.0,
-            "dispatch_rate": self._dispatch_count / total_actions if total_actions > 0 else 0.0,
-            "avg_response_time": sum(response_times) / len(response_times) if response_times else 0.0,
-            "calls_missed": sum(1 for c in calls if not c.get("resolved", False) and c.get("fatality", False)),
+            "real_calls": len(real),
+            "fatality_count": sum(c["fatality"] for c in real),
+            "calls_missed": sum(c["fatality"] and c["time_arrived"] is None for c in real),
+            "avg_response_time": sum(waits) / len(waits) if waits else 0.0,
+            "coverage_score": self._coverage_total / max(1, self.step_count),
+            "valid_action_rate": self._valid_action_count / total_actions,
+            "invalid_action_rate": self._invalid_action_count / total_actions,
+            "hold_rate": self._hold_count / total_actions,
+            "dispatch_rate": self._dispatch_count / total_actions,
         }

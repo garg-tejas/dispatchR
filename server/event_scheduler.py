@@ -115,7 +115,8 @@ class EventScheduler:
         elif event_name == "unit_breakdown":
             # Random unit goes out of service
             if units:
-                unit = self.rng.choice(units)
+                unit = units[int(self.rng.integers(len(units)))]
                 unit.set_out_of_service(10)
+                call_generator.release_unit(unit.unit_id)
                 events.append(f"Unit {unit.unit_id} breakdown: out of service 10 steps")
         return events
