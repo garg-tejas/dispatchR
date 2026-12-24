@@ -6,7 +6,10 @@ from openenv.core import EnvClient
 from openenv.core.client_types import StepResult
 from openenv.core.env_server.types import State
 
-from .models import DispatchAction, DispatchObservation
+try:
+    from .models import DispatchAction, DispatchObservation
+except ImportError:  # imported as a top-level module, e.g. from the repo root
+    from models import DispatchAction, DispatchObservation
 
 
 class EmergencyDispatcherClient(EnvClient[DispatchAction, DispatchObservation, State]):

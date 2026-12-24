@@ -9,21 +9,21 @@ except Exception as e:
 
 try:
     from ..models import DispatchAction, DispatchObservation
-    from .dispatcher_environment import DispatcherEnvironment
+    from .openenv_adapter import OpenEnvDispatcher
 except (ModuleNotFoundError, ImportError):
     try:
         from models import DispatchAction, DispatchObservation
-        from server.dispatcher_environment import DispatcherEnvironment
+        from server.openenv_adapter import OpenEnvDispatcher
     except (ModuleNotFoundError, ImportError):
         import sys
         from pathlib import Path
         sys.path.insert(0, str(Path(__file__).parent.parent))
         from models import DispatchAction, DispatchObservation
-        from server.dispatcher_environment import DispatcherEnvironment
+        from server.openenv_adapter import OpenEnvDispatcher
 
 
 app = create_app(
-    DispatcherEnvironment,
+    OpenEnvDispatcher,
     DispatchAction,
     DispatchObservation,
     env_name="dispatchr",
