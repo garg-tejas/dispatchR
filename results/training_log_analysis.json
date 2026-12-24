@@ -1,0 +1,97 @@
+{
+  "source": {
+    "repo": "ggtejas/dispatchr-grpo",
+    "revision": "1599196d6dee1fb76b865424e092ee5b1ff8f507",
+    "environment_commit": "3a5be73"
+  },
+  "actions": 10800,
+  "replayed_reward_matches_log": 1.0,
+  "difficulties": {
+    "learning": 10800
+  },
+  "reward_groups": 5400,
+  "zero_variance_group_rate": 0.842,
+  "decision_state_rate": 0.0628,
+  "run_split_into_tenths": [
+    {
+      "actions": 1080,
+      "invalid_dispatch_rate": 0.3046,
+      "already_assigned_dispatch_rate": 0.3889,
+      "mean_reward": 0.7678,
+      "mean_reward_sem": 0.0119,
+      "gain_over_greedy_action": 0.0223
+    },
+    {
+      "actions": 1080,
+      "invalid_dispatch_rate": 0.1583,
+      "already_assigned_dispatch_rate": 0.5204,
+      "mean_reward": 0.7946,
+      "mean_reward_sem": 0.0123,
+      "gain_over_greedy_action": 0.0437
+    },
+    {
+      "actions": 1080,
+      "invalid_dispatch_rate": 0.0426,
+      "already_assigned_dispatch_rate": 0.6778,
+      "mean_reward": 0.8125,
+      "mean_reward_sem": 0.0124,
+      "gain_over_greedy_action": 0.0659
+    },
+    {
+      "actions": 1080,
+      "invalid_dispatch_rate": 0.0454,
+      "already_assigned_dispatch_rate": 0.6852,
+      "mean_reward": 0.7811,
+      "mean_reward_sem": 0.0119,
+      "gain_over_greedy_action": 0.0599
+    },
+    {
+      "actions": 1080,
+      "invalid_dispatch_rate": 0.0574,
+      "already_assigned_dispatch_rate": 0.6593,
+      "mean_reward": 0.7818,
+      "mean_reward_sem": 0.0116,
+      "gain_over_greedy_action": 0.062
+    },
+    {
+      "actions": 1080,
+      "invalid_dispatch_rate": 0.0667,
+      "already_assigned_dispatch_rate": 0.6306,
+      "mean_reward": 0.7951,
+      "mean_reward_sem": 0.0122,
+      "gain_over_greedy_action": 0.0456
+    },
+    {
+      "actions": 1080,
+      "invalid_dispatch_rate": 0.0444,
+      "already_assigned_dispatch_rate": 0.6806,
+      "mean_reward": 0.7822,
+      "mean_reward_sem": 0.0124,
+      "gain_over_greedy_action": 0.0603
+    },
+    {
+      "actions": 1080,
+      "invalid_dispatch_rate": 0.0398,
+      "already_assigned_dispatch_rate": 0.6898,
+      "mean_reward": 0.7793,
+      "mean_reward_sem": 0.0122,
+      "gain_over_greedy_action": 0.0436
+    },
+    {
+      "actions": 1080,
+      "invalid_dispatch_rate": 0.0194,
+      "already_assigned_dispatch_rate": 0.6509,
+      "mean_reward": 0.7974,
+      "mean_reward_sem": 0.0123,
+      "gain_over_greedy_action": 0.0532
+    },
+    {
+      "actions": 1080,
+      "invalid_dispatch_rate": 0.0315,
+      "already_assigned_dispatch_rate": 0.687,
+      "mean_reward": 0.7926,
+      "mean_reward_sem": 0.0117,
+      "gain_over_greedy_action": 0.0605
+    }
+  ]
+}

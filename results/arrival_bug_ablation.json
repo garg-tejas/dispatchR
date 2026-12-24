@@ -1,0 +1,54 @@
+{
+  "config": {
+    "environment": "3a5be73",
+    "difficulty": "learning",
+    "seeds": 300,
+    "first_seed": 100000
+  },
+  "results": {
+    "original": {
+      "random": {
+        "reward": {
+          "mean": 1.0605,
+          "ci95": 0.0453
+        },
+        "fatalities": {
+          "mean": 0.5233,
+          "ci95": 0.0788
+        }
+      },
+      "greedy": {
+        "reward": {
+          "mean": 0.758,
+          "ci95": 0.0448
+        },
+        "fatalities": {
+          "mean": 1.1933,
+          "ci95": 0.1032
+        }
+      }
+    },
+    "arrival_fixed": {
+      "random": {
+        "reward": {
+          "mean": 1.1919,
+          "ci95": 0.0392
+        },
+        "fatalities": {
+          "mean": 0.2967,
+          "ci95": 0.0602
+        }
+      },
+      "greedy": {
+        "reward": {
+          "mean": 1.412,
+          "ci95": 0.0189
+        },
+        "fatalities": {
+          "mean": 0.05,
+          "ci95": 0.0247
+        }
+      }
+    }
+  }
+}
