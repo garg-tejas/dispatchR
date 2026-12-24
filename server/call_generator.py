@@ -90,13 +90,11 @@ class CallGenerator:
         call_type = self.rng.choice(call_types, p=weights).item()
         location = int(self.rng.choice(city_nodes))
 
-        # Apply adversarial bias to location (zone)
+        # Apply adversarial bias to location: with some probability, move the call into a biased zone
+        for zone_name in sorted(set(NODE_ZONES.values())):
+            if zone_name in adversarial_bias and self.rng.random() < min(0.5, adversarial_bias[zone_name]):
+                location = int(self.rng.choice([n for n, z in NODE_ZONES.items() if z == zone_name]))
         zone = NODE_ZONES.get(location, "unknown")
-        if zone in adversarial_bias:
-            # Reroll location within biased zone with some probability
-            if self.rng.random() < min(0.5, adversarial_bias[zone]):
-                zone_nodes = [n for n, z in NODE_ZONES.items() if z == zone]
-                location = int(self.rng.choice(zone_nodes))
 
         deadline = DEADLINES.get(call_type, 12)
 

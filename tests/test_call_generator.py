@@ -1,3 +1,4 @@
+import numpy as np
 """Tests for call generator with panic bias, false alarms, and ghost calls."""
 
 import pytest
@@ -59,12 +60,12 @@ def test_call_tick_increments_elapsed():
 
 
 def test_adversarial_bias_affects_location():
-    cg = CallGenerator()
+    cg = CallGenerator(rng=np.random.default_rng(0))
     cg.reset()
-    # Bias heavily toward hills
+    # Bias heavily toward hills (nodes 8-11): about 20% of calls unbiased, 60% biased
     calls = []
-    for _ in range(20):
+    for _ in range(500):
         c = cg.generate_call(0, list(range(20)), adversarial_bias={"hills": 5.0})
         calls.append(c)
     hills_calls = sum(1 for c in calls if 8 <= c["location"] <= 11)
-    assert hills_calls >= 2  # Should see more hills calls
+    assert hills_calls / len(calls) > 0.45
