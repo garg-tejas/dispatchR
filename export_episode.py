@@ -8,9 +8,6 @@ Runs a greedy-agent episode and captures full state at every step.
 
 import argparse
 import json
-import sys
-
-sys.path.insert(0, ".")
 
 from server.dispatcher_environment import DispatcherEnvironment
 from server.greedy_policy import greedy_action
@@ -25,13 +22,11 @@ def run_and_export(difficulty: str = "learning", output: str = "episode.json", s
     step = 0
 
     while not done and step < 80:
-        # Build greedy action
         action = greedy_action(obs)
         obs = env.step(action)
         step += 1
         done = obs.get("done", False)
 
-        # Capture full state
         state = {
             "step": step,
             "max_steps": 80,
@@ -39,10 +34,7 @@ def run_and_export(difficulty: str = "learning", output: str = "episode.json", s
             "reward": obs.get("reward"),
             "recent_events": obs.get("recent_events", []),
             "traffic_alerts": obs.get("traffic_alerts", []),
-            "hospital_statuses": [
-                {"hospital_id": h["hospital_id"], "reported_status": h["reported_status"]}
-                for h in obs.get("hospital_statuses", [])
-            ],
+            "hospital_statuses": obs["hospital_statuses"],
             "mutual_aid_remaining": obs.get("mutual_aid_remaining", 0),
             "units": [
                 {

@@ -8,16 +8,8 @@
       @import url("https://fonts.googleapis.com/css2?family=Chivo:wght@400;500;700;800&family=JetBrains+Mono:wght@500;700&display=swap");
 
       :root {
-        --bg: #070c18;
-        --panel: #0f172a;
-        --panel-2: #111b34;
         --text: #e2e8f0;
         --muted: #8ea1bc;
-        --line: #243552;
-        --accent: #38bdf8;
-        --ok: #22c55e;
-        --warn: #f59e0b;
-        --bad: #ef4444;
         --radius: 14px;
       }
 
@@ -52,7 +44,7 @@
       }
       .hud {
         display: grid;
-        grid-template-columns: 1.2fr repeat(4, 1fr) auto;
+        grid-template-columns: 1.2fr repeat(3, 1fr) auto;
         gap: 10px;
         background: rgba(10, 20, 41, 0.82);
         border: 1px solid rgba(53, 83, 132, 0.5);
@@ -341,10 +333,6 @@
           <div id="hudReward" class="hudValue">--</div>
         </div>
         <div class="hudCard">
-          <div class="hudLabel">Difficulty</div>
-          <div id="hudDifficulty" class="hudValue">standard</div>
-        </div>
-        <div class="hudCard">
           <div class="hudLabel">Playback</div>
           <div id="hudPlayback" class="hudValue">Paused</div>
         </div>
@@ -505,22 +493,12 @@
       ];
       const BRIDGE_EDGE_KEYS = new Set(["5-10", "2-13"]);
       const ZONE_CENTERS = {
-        downtown: [3.5, 19],
-        highway: [19.5, 19],
-        hills: [3.5, 10],
-        industrial: [19.5, 10],
-        suburbs: [11.5, 2.5],
+        downtown: [3.5, 21.2],
+        highway: [19.5, 21.2],
+        hills: [3.5, 13],
+        industrial: [19.5, 13],
+        suburbs: [11.5, 5],
       };
-      const ROAD_NAMES = new Map([
-        ["0-1", "Main St"],
-        ["1-2", "2nd Ave"],
-        ["2-3", "3rd Ave"],
-        ["3-4", "Downtown Bridge"],
-        ["7-12", "Industrial Access"],
-        ["11-12", "Mountain Bridge"],
-        ["15-19", "East Bridge"],
-        ["0-16", "Long Route N"],
-      ]);
       const state = {
         episode: [],
         loaded: false,
@@ -544,7 +522,6 @@
         eventBanner = document.getElementById("eventBanner"),
         hudStep = document.getElementById("hudStep"),
         hudReward = document.getElementById("hudReward"),
-        hudDifficulty = document.getElementById("hudDifficulty"),
         hudPlayback = document.getElementById("hudPlayback"),
         playBtn = document.getElementById("playBtn"),
         backBtn = document.getElementById("backBtn"),
@@ -566,8 +543,7 @@
         currentStepIndex = () => Math.floor(clampTime(state.timeSteps)),
         nextStepIndex = () => Math.min(currentStepIndex() + 1, maxStepIndex()),
         subT = () => clampTime(state.timeSteps) - currentStepIndex();
-      function worldToCanvas(nodeId) {
-        const [x, y] = NODE_POSITIONS[nodeId];
+      function worldToCanvas([x, y]) {
         const r = stage.getBoundingClientRect();
         const pad = 60,
           wx0 = -2,
@@ -578,26 +554,51 @@
         const py = pad + ((wy1 - y) / (wy1 - wy0)) * (r.height - pad * 2);
         return [px, py];
       }
+      const nodeToCanvas = (nodeId) => worldToCanvas(NODE_POSITIONS[nodeId]);
       const lerp = (a, b, t) => a + (b - a) * t;
       const edgeKey = (a, b) => (a < b ? `${a}-${b}` : `${b}-${a}`);
+      // The log holds the last node a unit passed, and a road takes several minutes.
+      // So a unit covers the way to its next node evenly over all the steps it
+      // spends at the same node: attach that path and time span to every step.
+      function planMotion(episode) {
+        const steps = episode.map(
+          (f) => new Map((f.units || []).map((u) => [u.unit_id, u])),
+        );
+        steps.forEach((units, i) => {
+          for (const [id, unit] of units) {
+            if (unit.motion || unit.status !== "en_route") continue;
+            const run = [unit];
+            let next;
+            for (let j = i + 1; j < steps.length; j++) {
+              next = steps[j].get(id);
+              if (next.status !== "en_route" || next.location !== unit.location) break;
+              run.push(next);
+              next = undefined;
+            }
+            if (!next) continue; // still on this road when the log ends
+            const path = [unit.location, ...run[run.length - 1].path_remaining];
+            const end = path.indexOf(next.location);
+            run.forEach((u, k) => {
+              u.motion = { path: path.slice(0, end + 1), done: k / run.length, share: 1 / run.length };
+            });
+          }
+        });
+      }
       function unitPosition(unit, t) {
-        const chain = [unit.location, ...(unit.path_remaining || [])];
-        if (unit.status !== "en_route" || chain.length < 2)
-          return worldToCanvas(unit.location);
-        const segs = chain.length - 1,
-          prog = t * segs,
-          seg = Math.min(Math.floor(prog), segs - 1),
-          st = prog - seg,
-          p0 = worldToCanvas(chain[seg]),
-          p1 = worldToCanvas(chain[seg + 1]);
-        return [lerp(p0[0], p1[0], st), lerp(p0[1], p1[1], st)];
+        const path = unit.motion?.path || [];
+        if (path.length < 2) return nodeToCanvas(unit.location);
+        const at = (unit.motion.done + t * unit.motion.share) * (path.length - 1),
+          seg = Math.min(Math.floor(at), path.length - 2),
+          p0 = nodeToCanvas(path[seg]),
+          p1 = nodeToCanvas(path[seg + 1]);
+        return [lerp(p0[0], p1[0], at - seg), lerp(p0[1], p1[1], at - seg)];
       }
       const callColor = (c) =>
           c.is_ghost ? COLORS.ghost : COLORS[c.reported_type] || COLORS.trauma,
         unitColor = (u) => COLORS[u.status] || "#fff";
       const isBrokenEdge = (u, v, alerts) =>
-        !!alerts?.some(
-          (a) => String(a).includes(String(u)) && String(a).includes(String(v)),
+        alerts.some(
+          (a) => a.includes(`edge ${u}-${v}:`) || a.includes(`edge ${v}-${u}:`),
         );
       function drawRiver(phaseSec) {
         const rect = stage.getBoundingClientRect();
@@ -670,8 +671,8 @@
       function drawEdges(frame, phaseSec) {
         const dash = (phaseSec * 90) % 20;
         for (const [u, v] of CANONICAL_CITY_EDGES) {
-          const [x0, y0] = worldToCanvas(u),
-            [x1, y1] = worldToCanvas(v),
+          const [x0, y0] = nodeToCanvas(u),
+            [x1, y1] = nodeToCanvas(v),
             broken = isBrokenEdge(u, v, frame.traffic_alerts || []);
           const key = edgeKey(u, v);
           const isBridge = BRIDGE_EDGE_KEYS.has(key);
@@ -724,23 +725,12 @@
             ctx.restore();
           }
 
-          const roadName = ROAD_NAMES.get(key);
-          if (roadName && (isBridge || broken)) {
-            const mx = (x0 + x1) / 2;
-            const my = (y0 + y1) / 2;
-            ctx.save();
-            ctx.font = "600 10px JetBrains Mono";
-            ctx.textAlign = "center";
-            ctx.fillStyle = broken ? "rgba(254, 202, 202, 0.85)" : "rgba(191, 219, 254, 0.65)";
-            ctx.fillText(roadName, mx, my - 8);
-            ctx.restore();
-          }
         }
       }
       function drawNodes() {
         for (let n = 0; n < 20; n++) {
           const c = COLORS[NODE_ZONES[n]],
-            [x, y] = worldToCanvas(n);
+            [x, y] = nodeToCanvas(n);
           ctx.fillStyle = "rgba(7, 12, 24, 0.55)";
           ctx.beginPath();
           ctx.arc(x, y + 2, 18, 0, Math.PI * 2);
@@ -764,11 +754,10 @@
         ctx.globalAlpha = 0.35;
         ctx.font = "600 12px Chivo";
         ctx.textAlign = "center";
-        for (const [zone, [zx, zy]] of Object.entries(ZONE_CENTERS)) {
-          const [x] = worldToCanvas(Math.round(zx));
-          const yy = worldToCanvas(Math.round(zy))[1];
+        for (const [zone, center] of Object.entries(ZONE_CENTERS)) {
+          const [x, y] = worldToCanvas(center);
           ctx.fillStyle = COLORS[zone];
-          ctx.fillText(zone.toUpperCase(), x, yy);
+          ctx.fillText(zone.toUpperCase(), x, y);
         }
         ctx.globalAlpha = 1;
       }
@@ -780,7 +769,7 @@
           ]),
         );
         for (const node of Object.values(HOSPITALS)) {
-          const [x, y] = worldToCanvas(node),
+          const [x, y] = nodeToCanvas(node),
             d = m.get(node) === "on_divert";
           const pulse = 0.5 + Math.sin(performance.now() * 0.01) * 0.5;
           ctx.fillStyle = d ? "rgba(239,68,68,0.22)" : "rgba(236,72,153,0.16)";
@@ -800,7 +789,7 @@
       function drawCalls(frame, phaseSec) {
         const calls = (frame.calls || []).filter((c) => !c.resolved);
         for (const call of calls) {
-          const [x, y] = worldToCanvas(call.location),
+          const [x, y] = nodeToCanvas(call.location),
             color = callColor(call),
             freq = Math.max(0.8, Math.min(3.2, call.panic_modifier || 1));
           for (let ring = 0; ring < 3; ring++) {
@@ -916,7 +905,6 @@
         }
         state.rewardPrev = r;
         hudPlayback.textContent = state.playing ? `${state.speed}x` : "Paused";
-        hudDifficulty.textContent = "standard";
         timeline.max = String(maxStepIndex());
         timeline.value = String(clampTime(state.timeSteps));
         timelineNow.textContent = clampTime(state.timeSteps).toFixed(1);
@@ -966,6 +954,7 @@
       function loadEpisodeData(data) {
         if (!Array.isArray(data) || !data.length)
           throw new Error("episode.json must be a non-empty array");
+        planMotion(data);
         state.episode = data;
         state.loaded = true;
         state.playing = false;

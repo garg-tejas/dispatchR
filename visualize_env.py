@@ -12,23 +12,23 @@ Two input modes:
     List available episodes:
     python visualize_env.py --jsonl trajectory.jsonl --list-episodes
 
-Requires: matplotlib, networkx, numpy
+Requires: matplotlib
 For MP4: ffmpeg must be installed.
 For GIF: no extra deps needed.
 """
 
 import argparse
 import json
-import math
-from typing import Any, Dict, List, Optional
+from pathlib import Path
+from typing import Dict, List, Tuple
 
 import matplotlib
 import matplotlib.animation as animation
-import matplotlib.patches as mpatches
 import matplotlib.pyplot as plt
-import networkx as nx
-import numpy as np
-from matplotlib.patches import Circle, FancyBboxPatch, Rectangle
+from matplotlib.patches import Circle, Rectangle
+
+from server.city_graph import CityGraph
+from server.constants import HOSPITALS, NODE_ZONES
 
 matplotlib.use("Agg")
 
@@ -59,22 +59,6 @@ UNIT_COLORS = {
     "out_of_service": "#EF4444",
 }
 
-ZONE_LABELS = {
-    "downtown": "Downtown",
-    "highway": "Highway",
-    "hills": "Hills",
-    "industrial": "Industrial",
-    "suburbs": "Suburbs",
-}
-
-NODE_ZONES = {
-    0: "downtown", 1: "downtown", 2: "downtown", 3: "downtown",
-    4: "highway", 5: "highway", 6: "highway", 7: "highway",
-    8: "hills", 9: "hills", 10: "hills", 11: "hills",
-    12: "industrial", 13: "industrial", 14: "industrial", 15: "industrial",
-    16: "suburbs", 17: "suburbs", 18: "suburbs", 19: "suburbs",
-}
-
 # Manual layout: clusters by zone for readability
 NODE_POSITIONS = {
     0: (2, 18), 1: (5, 19), 2: (5, 16), 3: (2, 15),
@@ -84,26 +68,6 @@ NODE_POSITIONS = {
     16: (10, 2), 17: (13, 3), 18: (13, 0), 19: (10, -1),
 }
 
-# Hospitals
-HOSPITALS = {0: 1, 1: 14, 2: 17}
-
-# ───────────────────────────────────────────────────────────────
-# Graph Construction
-# ───────────────────────────────────────────────────────────────
-
-
-def build_graph():
-    """Build the city graph from constants."""
-    G = nx.Graph()
-    from server.constants import CANONICAL_CITY_EDGES
-    for u, v, data in CANONICAL_CITY_EDGES:
-        G.add_edge(u, v, weight=data["weight"], name=data.get("name", ""))
-    for n in range(20):
-        if n not in G:
-            G.add_node(n)
-    return G
-
-
 # ───────────────────────────────────────────────────────────────
 # Helpers
 # ───────────────────────────────────────────────────────────────
@@ -111,10 +75,6 @@ def build_graph():
 
 def lerp(a, b, t):
     return a + (b - a) * t
-
-
-def node_pos(node_id):
-    return NODE_POSITIONS[node_id]
 
 
 # ───────────────────────────────────────────────────────────────
@@ -128,74 +88,50 @@ class EpisodeRenderer:
         self.output = output_path
         self.fps = fps
         self.frames_per_step = frames_per_step  # lower = faster render
-        self.G = build_graph()
+        self.G = CityGraph().graph
         self.fig, self.ax = plt.subplots(figsize=(14.8, 11), dpi=120)
         self.fig.subplots_adjust(left=0, right=1, bottom=0, top=1)
         self.fig.patch.set_facecolor("#0F172A")
-        self.ax.set_facecolor("#0F172A")
-        self.ax.set_xlim(-1, 36)
-        self.ax.set_ylim(-3, 24.5)
-        self.ax.axis("off")
+        self.unit_positions = self._compute_positions()
 
-        # Pre-compute unit trails
-        self.unit_trails = self._compute_trails()
+    def _compute_positions(self) -> Dict[Tuple[int, int], List[Tuple[float, float]]]:
+        """(unit id, step) -> one position per animation frame of that step.
 
-    def _compute_trails(self):
-        """Pre-compute unit positions for every animation frame."""
-        trails = {u["unit_id"]: [] for u in self.episode[0]["units"]}
-        for step_idx, state in enumerate(self.episode):
-            for unit in state["units"]:
-                uid = unit["unit_id"]
-                loc = unit["location"]
-                x, y = node_pos(loc)
-                # If en_route with path remaining, interpolate
-                if unit["status"] == "en_route" and unit["path_remaining"]:
-                    prev_loc = loc
-                    if step_idx > 0:
-                        prev_units = {u["unit_id"]: u for u in self.episode[step_idx - 1]["units"]}
-                        if uid in prev_units:
-                            prev_loc = prev_units[uid]["location"]
-                    # Full path: prev -> current -> remaining
-                    full_path = [prev_loc, loc] + unit["path_remaining"]
-                    # Store for interpolation
-                    trails[uid].append({
-                        "step": step_idx,
-                        "pos": (x, y),
-                        "status": unit["status"],
-                        "current_call": unit["current_call"],
-                        "path": full_path,
-                    })
-                else:
-                    trails[uid].append({
-                        "step": step_idx,
-                        "pos": (x, y),
-                        "status": unit["status"],
-                        "current_call": unit["current_call"],
-                        "path": [loc],
-                    })
-        return trails
+        The log holds the last node a unit passed, and a road takes several
+        minutes. So a unit covers the way to its next node evenly over all the
+        steps it spends at the same node.
+        """
+        positions = {}
+        by_step = [{u["unit_id"]: u for u in state["units"]} for state in self.episode]
+        for uid in {uid for units in by_step for uid in units}:
+            step = 0
+            while step < len(by_step):
+                unit = by_step[step].get(uid)
+                if unit is None:  # mutual aid that has not arrived yet
+                    step += 1
+                    continue
+                end = step + 1
+                path = [unit["location"]]
+                if unit["status"] == "en_route":
+                    while end < len(by_step) and (by_step[end][uid]["status"], by_step[end][uid]["location"]) == (
+                        "en_route", unit["location"]
+                    ):
+                        end += 1
+                    if end < len(by_step):
+                        path += by_step[end - 1][uid]["path_remaining"]
+                        reached = by_step[end][uid]["location"]
+                        path = path[: path.index(reached) + 1] if reached in path else path[:1]
+                frames = (end - step) * self.frames_per_step
+                for i in range(frames):
+                    at = i / frames * (len(path) - 1)
+                    (x0, y0), (x1, y1) = (NODE_POSITIONS[path[min(int(at) + k, len(path) - 1)]] for k in (0, 1))
+                    positions.setdefault((uid, step + i // self.frames_per_step), []).append(
+                        (lerp(x0, x1, at % 1), lerp(y0, y1, at % 1))
+                    )
+                step = end
+        return positions
 
-    def _get_unit_pos(self, uid: int, step_idx: int, sub_t: float):
-        """Get interpolated unit position at sub-step time."""
-        trail = self.unit_trails[uid]
-        if step_idx >= len(trail):
-            step_idx = len(trail) - 1
-        entry = trail[step_idx]
-        path = entry["path"]
-        if len(path) <= 1:
-            return entry["pos"]
-        # Interpolate along path
-        total_segments = len(path) - 1
-        progress = sub_t * total_segments
-        seg = int(progress)
-        if seg >= total_segments:
-            return node_pos(path[-1])
-        t_seg = progress - seg
-        p0 = node_pos(path[seg])
-        p1 = node_pos(path[seg + 1])
-        return (lerp(p0[0], p1[0], t_seg), lerp(p0[1], p1[1], t_seg))
-
-    def render(self):
+    def render(self, writer: str, dpi: int):
         total_frames = len(self.episode) * self.frames_per_step
         ani = animation.FuncAnimation(
             self.fig,
@@ -204,7 +140,8 @@ class EpisodeRenderer:
             interval=1000 / self.fps,
             blit=False,
         )
-        ani.save(self.output, writer="ffmpeg", fps=self.fps, dpi=120)
+        Path(self.output).parent.mkdir(parents=True, exist_ok=True)
+        ani.save(self.output, writer=writer, fps=self.fps, dpi=dpi)
         print(f"Saved animation to {self.output}")
 
     def _draw_frame(self, frame):
@@ -214,19 +151,14 @@ class EpisodeRenderer:
         self.ax.set_ylim(-3, 24.5)
         self.ax.axis("off")
 
-        step_idx = frame // self.frames_per_step
-        sub_t = (frame % self.frames_per_step) / self.frames_per_step
-
-        if step_idx >= len(self.episode):
-            step_idx = len(self.episode) - 1
-            sub_t = 1.0
-
+        step_idx, sub_frame = divmod(frame, self.frames_per_step)
+        sub_t = sub_frame / self.frames_per_step
         state = self.episode[step_idx]
 
         # ── Draw edges ──
         for u, v, data in self.G.edges(data=True):
-            x0, y0 = node_pos(u)
-            x1, y1 = node_pos(v)
+            x0, y0 = NODE_POSITIONS[u]
+            x1, y1 = NODE_POSITIONS[v]
             # Check if this edge is mentioned in traffic alerts (bridge collapse)
             is_broken = any(f"edge {u}-{v}:" in a or f"edge {v}-{u}:" in a for a in state["traffic_alerts"])
             if is_broken:
@@ -237,7 +169,7 @@ class EpisodeRenderer:
 
         # ── Draw nodes ──
         for n in range(20):
-            x, y = node_pos(n)
+            x, y = NODE_POSITIONS[n]
             zone = NODE_ZONES[n]
             color = ZONE_COLORS[zone]
             # Node circle
@@ -249,14 +181,14 @@ class EpisodeRenderer:
             self.ax.text(x, y, str(n), ha="center", va="center", fontsize=8, color="white", fontweight="bold", zorder=3)
 
         # ── Draw hospitals ──
-        for hid, node in HOSPITALS.items():
-            x, y = node_pos(node)
+        for hospital in HOSPITALS.values():
+            x, y = NODE_POSITIONS[hospital["node"]]
             self.ax.text(x, y + 1.2, "+", ha="center", va="center", fontsize=16, color="#EC4899", fontweight="bold", zorder=4)
 
         # ── Draw calls (pulsing rings) ──
         active_calls = [c for c in state["calls"] if not c["resolved"]]
         for call in active_calls:
-            x, y = node_pos(call["location"])
+            x, y = NODE_POSITIONS[call["location"]]
             ctype = call["reported_type"]
             color = CALL_COLORS.get(ctype, "#6B7280")
             panic = call.get("panic_modifier", 1.0)
@@ -278,7 +210,7 @@ class EpisodeRenderer:
         # ── Draw resolved calls (fading) ──
         resolved_calls = [c for c in state["calls"] if c["resolved"]]
         for call in resolved_calls:
-            x, y = node_pos(call["location"])
+            x, y = NODE_POSITIONS[call["location"]]
             fatality = call.get("fatality", False)
             marker = "X" if fatality else "✓"
             color = "#EF4444" if fatality else "#22C55E"
@@ -287,20 +219,15 @@ class EpisodeRenderer:
         # ── Draw units ──
         for unit in state["units"]:
             uid = unit["unit_id"]
-            ux, uy = self._get_unit_pos(uid, step_idx, sub_t)
+            ux, uy = self.unit_positions[uid, step_idx][sub_frame]
             status = unit["status"]
             color = UNIT_COLORS.get(status, "#FFFFFF")
             # Trail (last 8 positions)
             trail_positions = []
             for back in range(1, 9):
-                back_step = step_idx
-                back_sub = sub_t - back / self.frames_per_step
-                while back_sub < 0 and back_step > 0:
-                    back_step -= 1
-                    back_sub += 1.0
-                if back_step >= 0:
-                    px, py = self._get_unit_pos(uid, back_step, max(0, back_sub))
-                    trail_positions.append((px, py))
+                back_step, back_sub = divmod(max(0, frame - back), self.frames_per_step)
+                if (uid, back_step) in self.unit_positions:
+                    trail_positions.append(self.unit_positions[uid, back_step][back_sub])
             for i, (px, py) in enumerate(trail_positions):
                 alpha = 0.15 * (1 - i / len(trail_positions))
                 self.ax.scatter(px, py, s=30, c=color, alpha=alpha, zorder=3, marker="s")
@@ -321,7 +248,7 @@ class EpisodeRenderer:
             "suburbs": (11.5, 5),
         }
         for zone, (zx, zy) in zone_centers.items():
-            self.ax.text(zx, zy, ZONE_LABELS[zone], ha="center", va="center", fontsize=10, color=ZONE_COLORS[zone], alpha=0.9, fontweight="bold", zorder=0)
+            self.ax.text(zx, zy, zone.title(), ha="center", va="center", fontsize=10, color=ZONE_COLORS[zone], alpha=0.9, fontweight="bold", zorder=0)
 
         # ── UI Overlay ──
         # Top bar background
@@ -380,31 +307,16 @@ class EpisodeRenderer:
 # ───────────────────────────────────────────────────────────────
 
 _TONE_PANIC = {"calm": 0.6, "agitated": 1.0, "screaming": 1.5}
-_DIJKSTRA_CACHE: Dict = {}
 
 
-def _dijkstra_path(src: int, dst: int) -> List[int]:
-    """Shortest path between two city nodes (cached)."""
-    if (src, dst) in _DIJKSTRA_CACHE:
-        return _DIJKSTRA_CACHE[(src, dst)]
-    import networkx as nx
-    G = build_graph()
-    try:
-        path = nx.shortest_path(G, src, dst, weight="weight")
-    except nx.NetworkXNoPath:
-        path = [src, dst]
-    _DIJKSTRA_CACHE[(src, dst)] = path
-    return path
-
-
-def jsonl_to_episode(path: str, episode_idx: int = 0) -> List[Dict]:
+def jsonl_to_episode(path: str, episode_idx: int) -> List[Dict]:
     """Convert a trajectory JSONL file to the episode format expected by EpisodeRenderer.
 
     The JSONL format has one line per env step:
         {"episode": 0, "step": 0, "reward": 0.72, "obs": {...}}
 
     The episode format needs per-step dicts with keys:
-        step, max_steps, reward, units, calls, events, traffic_alerts,
+        step, max_steps, reward, units, calls, traffic_alerts,
         hospital_statuses, recent_events
 
     Path-remaining is inferred via Dijkstra between consecutive observed locations.
@@ -434,6 +346,7 @@ def jsonl_to_episode(path: str, episode_idx: int = 0) -> List[Dict]:
     prev_call_ids: set = set()
     resolved_calls: List[Dict] = []
 
+    city = CityGraph()
     episode: List[Dict] = []
     for i, raw in enumerate(raw_steps):
         obs = raw.get("obs", {})
@@ -456,8 +369,7 @@ def jsonl_to_episode(path: str, episode_idx: int = 0) -> List[Dict]:
             # Infer path_remaining only when actually moving
             path_remaining: List[int] = []
             if status == "en_route" and next_loc != curr_loc:
-                full = _dijkstra_path(curr_loc, next_loc)
-                path_remaining = full[1:] if len(full) > 1 else []
+                path_remaining = city.path(curr_loc, next_loc)[1:]
 
             units.append({
                 "unit_id":       uid,
@@ -504,10 +416,9 @@ def jsonl_to_episode(path: str, episode_idx: int = 0) -> List[Dict]:
             "reward":           episode_reward,
             "units":            units,
             "calls":            calls,
-            "events":           [],
             "traffic_alerts":   obs.get("traffic_alerts", []),
             "hospital_statuses": obs.get("hospital_statuses", []),
-            "recent_events":    obs.get("traffic_alerts", []),  # proxy
+            "recent_events":    obs.get("recent_events", []),
         })
 
     return episode
@@ -545,8 +456,8 @@ def main():
     src.add_argument("--jsonl",
                      help="Trajectory JSONL from inference.py")
 
-    parser.add_argument("--episode", type=int, default=0,
-                        help="Episode index (--jsonl mode only, default: 0)")
+    parser.add_argument("--episode", type=int, default=None,
+                        help="Episode number (--jsonl mode only, default: the first one in the file)")
     parser.add_argument("--list-episodes", action="store_true",
                         help="Print available episode indices and exit (--jsonl mode only)")
     parser.add_argument("--output", default=None,
@@ -564,17 +475,15 @@ def main():
             print(f"Episodes in {args.jsonl}: {list_jsonl_episodes(args.jsonl)}")
             return
 
-        print(f"Converting episode {args.episode} from {args.jsonl} …")
-        episode_data = jsonl_to_episode(args.jsonl, episode_idx=args.episode)
+        episode_idx = args.episode
+        if episode_idx is None:
+            episode_idx = min(list_jsonl_episodes(args.jsonl), default=0)
+        print(f"Converting episode {episode_idx} from {args.jsonl} …")
+        episode_data = jsonl_to_episode(args.jsonl, episode_idx)
         if not episode_data:
-            print(f"ERROR: no steps found for episode {args.episode}. "
+            print(f"ERROR: no steps found for episode {episode_idx}. "
                   f"Use --list-episodes to see available episodes.")
             return
-        if not any(s.get("units") for s in episode_data):
-            print("ERROR: trajectory has no 'obs' data. "
-                  "Re-run with --trajectory-file on an updated codebase.")
-            return
-
         output   = args.output or "city_animation.gif"
         fps      = args.fps or 8
         fps_step = args.frames_per_step
@@ -591,24 +500,10 @@ def main():
     print(f"Loaded {len(episode_data)} steps")
     renderer = EpisodeRenderer(episode_data, output, fps, fps_step)
 
-    # Choose writer based on extension
-    ext = output.rsplit(".", 1)[-1].lower()
-    if ext == "gif":
-        from matplotlib.animation import PillowWriter
-        total_frames = len(episode_data) * fps_step
-        ani = animation.FuncAnimation(
-            renderer.fig,
-            renderer._draw_frame,
-            frames=total_frames,
-            interval=1000 // fps,
-            blit=False,
-        )
-        from pathlib import Path
-        Path(output).parent.mkdir(parents=True, exist_ok=True)
-        ani.save(output, writer=PillowWriter(fps=fps), dpi=60)
-        print(f"Saved → {output}")
+    if output.lower().endswith(".gif"):
+        renderer.render(writer="pillow", dpi=60)
     else:
-        renderer.render()
+        renderer.render(writer="ffmpeg", dpi=120)
 
 
 if __name__ == "__main__":
