@@ -214,7 +214,7 @@ After each episode, `get_ground_truth()` exposes outcome metrics that let judges
 
 ```
 dispatchR/
-├── train_trl_grpo.py       # PRIMARY: TRL-native GRPO training
+├── train_trl_grpo.py       # TRL-native GRPO training, with an Unsloth path for 24GB GPUs
 ├── eval.py                 # Baselines and exploits with confidence intervals
 ├── eval_llm.py             # Same evaluation for an LLM or LoRA adapter (vLLM)
 ├── inference.py            # Run a trained checkpoint (supports Unsloth loading)
@@ -225,7 +225,6 @@ dispatchR/
 ├── replay.html             # Browser replay viewer
 ├── client.py, models.py    # OpenEnv WebSocket client and typed schemas
 ├── results/                # Benchmark, ablation and log-analysis output
-├── legacy/                 # Unsloth and hand-written GRPO trainers
 ├── scripts/                # HF Jobs launcher, log analysis, ablation, plots
 ├── server/
 │   ├── app.py, openenv_adapter.py   # FastAPI + WebSocket OpenEnv server
@@ -295,7 +294,7 @@ Each prompt is one decision inside a shift. The model picks an action, greedy pl
 | `--trajectory-file` | Saves every completion as JSONL for auditing |
 | `--push-to-hub --hub-model-id you/model` | Pushes checkpoints to the HF Hub automatically |
 
-**Progress tracking.** Each batch prints reward statistics, moving averages, action rates, fatalities and ETA. `metrics.csv` and `metrics.jsonl` update live in the output directory. At the end it saves `training_progress.png` (6-panel dashboard) and `training_curves.png` (reward and loss).
+**Progress tracking.** Each batch prints reward statistics, moving averages, action rates, fatalities and ETA. `metrics.csv`, `metrics.jsonl` and `metrics.json` update live in the output directory. At the end it saves `training_progress.png` (6-panel dashboard) and `training_curves.png` (reward and loss). `scripts/plot_training.py` redraws them from `metrics.json` at any time, or compares two runs.
 
 What to watch:
 
@@ -311,8 +310,10 @@ Serverless GPU compute, no Spaces needed, pay-as-you-go.
 ```bash
 curl -LsSf https://hf.co/cli/install.sh | bash
 hf auth login
-python scripts/launch_hf_job.py --flavor l40sx1 --episodes 200 --hub-model-id you/dispatchr-grpo
-python scripts/launch_hf_job.py --flavor a100-large --episodes 200 --hub-model-id you/dispatchr-grpo   # faster
+export HF_TOKEN=hf_...   # sent to the job as a secret
+python scripts/launch_hf_job.py --flavor l40sx1 --max-steps 200 --hub-model-id you/dispatchr-grpo
+python scripts/launch_hf_job.py --flavor a100-large --max-steps 200 --hub-model-id you/dispatchr-grpo   # faster
+python scripts/launch_hf_job.py --flavor l4x1 --use-unsloth --max-steps 200 --hub-model-id you/dispatchr-grpo   # 24GB
 hf jobs list
 hf jobs logs <job-id>
 ```
@@ -322,20 +323,20 @@ hf jobs logs <job-id>
 | `l4x1` | L4 | 24 GB | $0.80 | 4B model, budget runs, pilot testing |
 | `a100-large` | A100 | 80 GB | $2.50 | 14B model, max performance, final runs |
 
-- L4 is better price/performance for 4B models (~$8-10 for 200 episodes on the Unsloth path).
+- L4 is better price/performance for 4B models (our Unsloth runs cost ~$8-10 for 200 episodes).
 - A100 is required for 14B models (L4 OOMs at ~30GB loaded). It is ~1.5-2× faster per batch but costs 3.1× more, so it is only worth it for 14B.
 - Budget math: $60 of credit is 75 hours on L4 or 24 hours on A100.
 
-### Legacy trainers
-
-The hackathon also produced two hand-written GRPO loops with epsilon-greedy exploration and curriculum support:
+### 24GB GPUs: the Unsloth path
 
 ```bash
-python legacy/train_grpo.py --model Qwen/Qwen3.5-2B --episodes 200 --batch-size 8 --use-4bit --curriculum
-python legacy/train_unsloth_grpo.py --model unsloth/Qwen3-4B-Thinking-2507-bnb-4bit --episodes 200 --batch-size 8 --curriculum
+pip install -e ".[train]" unsloth
+python train_trl_grpo.py --use-unsloth --load-in-4bit --model unsloth/Qwen3-4B-Thinking-2507-bnb-4bit --max-steps 200 --curriculum
 ```
 
-The Unsloth path uses batched `transformers.generate()` instead of vLLM, because vLLM's KV cache conflicts with training memory on 24GB. Unsloth kernels mitigate the speed penalty. Expect ~15-20 minutes per batch of 8 episodes on L4, or 6-8 hours for 200 episodes. Import `unsloth` before `transformers` to enable its kernel optimizations. Plot its `metrics.json` with `scripts/plot_training.py`.
+This path uses batched `transformers.generate()` instead of vLLM, because vLLM's KV cache conflicts with training memory on 24GB. Unsloth kernels mitigate the speed penalty. `--use-unsloth` also imports `unsloth` before `transformers`, which its kernel optimizations need.
+
+It replaces the two hand-written GRPO loops the hackathon produced, which had epsilon-greedy exploration and curriculum support. Our Unsloth loop took ~15-20 minutes per batch of 8 episodes on L4, or 6-8 hours for 200 episodes.
 
 ## Evaluating a model
 

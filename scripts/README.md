@@ -8,17 +8,20 @@ Serverless GPU training — no Spaces needed.
 # 1. Install HF CLI
 curl -LsSf https://hf.co/cli/install.sh | bash
 
-# 2. Login
+# 2. Login. HF_TOKEN, and WANDB_API_KEY if set, are sent to the job as secrets
 hf auth login
+export HF_TOKEN=hf_...
 
 # 3. Launch training (L4 = $0.80/hr, 24GB)
-python scripts/launch_hf_job.py --flavor l4x1 --episodes 200
+python scripts/launch_hf_job.py --flavor l4x1 --use-unsloth --max-steps 200 --hub-model-id yourname/dispatchr-grpo
 
 # Or A100 for 14B model ($2.50/hr, 80GB)
 python scripts/launch_hf_job.py \
   --flavor a100-large \
-  --episodes 200 \
-  --model unsloth/Qwen3-14B-unsloth-bnb-4bit
+  --max-steps 200 \
+  --use-unsloth \
+  --model unsloth/Qwen3-14B-unsloth-bnb-4bit \
+  --hub-model-id yourname/dispatchr-grpo
 
 # 4. Watch logs
 hf jobs logs <job-id>
@@ -39,9 +42,10 @@ hf jobs list
 ```bash
 python scripts/launch_hf_job.py \
   --flavor l4x1 \
-  --episodes 200 \
+  --max-steps 200 \
   --batch-size 8 \
   --timeout 8h \
+  --use-unsloth \
   --model unsloth/Qwen3-4B-Thinking-2507-bnb-4bit \
   --hub-model-id yourname/dispatchr-grpo
 ```

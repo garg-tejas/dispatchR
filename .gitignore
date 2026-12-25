@@ -53,3 +53,6 @@ uv.lock
 !results/*.json
 !demo/*.json
 !docs/*.gif
+
+# Written by Unsloth on import
+unsloth_compiled_cache/

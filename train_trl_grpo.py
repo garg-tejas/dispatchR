@@ -33,6 +33,11 @@ Usage (local, debug):
         --batch-size 4 \\
         --no-vllm \\
         --output-dir ./outputs/debug
+
+Usage (24GB GPU, 4-bit model through Unsloth):
+    python train_trl_grpo.py \\
+        --use-unsloth --load-in-4bit \\
+        --model unsloth/Qwen3-4B-Thinking-2507-bnb-4bit
 """
 
 from __future__ import annotations
@@ -44,16 +49,18 @@ import os
 import sys
 import time
 from pathlib import Path
-from typing import Any
+
+# Unsloth patches transformers and TRL, so it has to be imported before them
+if "--use-unsloth" in sys.argv:
+    import unsloth  # noqa: F401
 
 import numpy as np
 import torch
 from datasets import Dataset
-from huggingface_hub import create_repo
+from peft import LoraConfig, TaskType
 from transformers import AutoTokenizer
 from trl import GRPOConfig, GRPOTrainer
 
-# ── project imports ────────────────────────────────────────────────────────────
 sys.path.insert(0, str(Path(__file__).parent))
 from server.constants import CURRICULUM_PHASES, MAX_STEPS
 from server.curriculum import CurriculumController
@@ -76,7 +83,7 @@ from server.trajectory_cache import (
 def build_seed_dataset(
     n_seeds: int,
     difficulty: str,
-    tokenizer=None,
+    tokenizer,
     cache_dir: str = "./trajectory_cache",
     cache_workers: int = 8,
     steps_per_seed: int = 5,
@@ -126,13 +133,9 @@ def build_seed_dataset(
         if n_steps <= 1:
             continue
 
-        upper = n_steps - 1
-        if upper < 1:
-            continue
-
         # Most steps have nothing to decide. Take up to half the samples from steps
         # where greedy acted (a call was waiting and a unit was idle).
-        steps = np.arange(1, upper + 1)
+        steps = np.arange(1, n_steps)
         acted = np.array([cached_steps[t]["action"]["action_type"] != "hold" for t in steps])
         k = min(steps_per_seed, len(steps))
         decisions = rng.permutation(steps[acted])[: (k + 1) // 2]
@@ -143,30 +146,17 @@ def build_seed_dataset(
         env = DispatchRGRPOEnv(seed=seed, difficulty=diff)
         env.reset(seed=seed, difficulty=diff)
 
-        for step_idx in range(n_steps):
-            obs = env._obs
-            if obs is None or obs.get("done"):
-                break
-
+        for step_idx, cached in enumerate(cached_steps):
             if step_idx in sampled_indices:
-                obs_text = format_observation(obs)
-                if tokenizer is not None:
-                    prompt = build_chat_prompt(tokenizer, SYSTEM_PROMPT, obs_text)
-                else:
-                    prompt = obs_text
                 rows.append(
                     {
                         "seed": seed,
                         "difficulty": diff,
-                        "step_idx": int(step_idx),
-                        "prompt": prompt,
+                        "step_idx": step_idx,
+                        "prompt": build_chat_prompt(tokenizer, SYSTEM_PROMPT, format_observation(env._obs)),
                     }
                 )
-
-            # Advance env using cached action
-            if step_idx < len(cached_steps):
-                action = cached_steps[step_idx]["action"]
-                env.step(json.dumps(action))
+            env.step(cached["action"])
 
     return Dataset.from_list(rows)
 
@@ -177,11 +167,9 @@ def build_seed_dataset(
 
 
 def make_reward_fn(
-    tokenizer,
     cache_dir: str,
     n_seeds: int,
     max_steps: int = MAX_STEPS,
-    max_new_tokens: int = 512,
     trajectory_path: str | None = None,
 ):
     """Factory that returns the reward function GRPOTrainer expects.
@@ -197,11 +185,9 @@ def make_reward_fn(
     propagated through the rest of the episode.
 
     Args:
-        tokenizer:        The model tokenizer.
         cache_dir:        Directory holding the trajectory caches.
         n_seeds:          Seeds per cache (part of the cache file name).
         max_steps:        Episode length (default MAX_STEPS = 80).
-        max_new_tokens:   Token budget per action (default 512).
         trajectory_path:  Optional JSONL path to log full episode traces.
     """
     # One cache per difficulty, loaded the first time it is needed
@@ -211,65 +197,48 @@ def make_reward_fn(
         if difficulty not in caches:
             path = get_cache_path(cache_dir, difficulty, n_seeds)
             caches[difficulty] = {int(e["seed"]): e["steps"] for e in iter_trajectory_cache(path)}
-        return caches[difficulty].get(seed, [])
+        return caches[difficulty][seed]
 
-    # Trajectory writer
     traj_file = None
     if trajectory_path:
         os.makedirs(os.path.dirname(trajectory_path) or ".", exist_ok=True)
         traj_file = open(trajectory_path, "a", encoding="utf-8")
 
     def reward_fn(
-        prompts: list[str],
         completions: list[str],
-        model=None,
+        seed: list[int],
+        difficulty: list[str],
+        step_idx: list[int],
         **kwargs,
     ) -> list[float]:
-        seeds = kwargs.get("seed", [42] * len(prompts))
-        difficulty = kwargs.get("difficulty", ["learning"] * len(prompts))
-        step_indices = kwargs.get("step_idx", [0] * len(prompts))
-
         rewards = []
+        reward_fn.difficulty = difficulty[-1]
+        rows = zip(completions, seed, difficulty, step_idx)
 
-        for i, (prompt, completion) in enumerate(zip(prompts, completions)):
-            seed = int(seeds[i]) if not isinstance(seeds[i], int) else seeds[i]
-            diff = difficulty[i] if isinstance(difficulty, list) else difficulty
-            step_idx = int(step_indices[i]) if isinstance(step_indices, list) else int(step_indices)
+        for i, (completion, seed_i, diff, step) in enumerate(rows, 1):
+            env = DispatchRGRPOEnv(seed=seed_i, difficulty=diff)
+            env.reset(seed=seed_i, difficulty=diff)
 
-            cached_steps = cached_episode(diff, seed)
-
-            env = DispatchRGRPOEnv(seed=seed, difficulty=diff)
-            env.reset(seed=seed, difficulty=diff)
-
-            # Episode header
             print(
-                f"\n📋 Episode {i+1}/{len(prompts)} | seed={seed} | "
-                f"diff={diff} | step_idx={step_idx}"
+                f"\n📋 Episode {i}/{len(completions)} | seed={seed_i} | "
+                f"diff={diff} | step_idx={step}"
             )
 
-            # ── Replay cached greedy actions up to step_idx ───────────
-            replay_steps(env, cached_steps, up_to_step=step_idx)
+            # ── Replay cached greedy actions up to the sampled step ───
+            replay_steps(env, cached_episode(diff, seed_i), up_to_step=step)
 
-            # If episode already ended during replay (cached episode was shorter),
-            # skip injecting model action
-            if env._obs and env._obs.get("done"):
-                episode_reward = env.reward if env.reward is not None else 0.0
-                rewards.append(float(episode_reward))
-            reward_fn.difficulty = diff
-            if env.metrics is not None:
-                reward_fn.recent_metrics.append(env.metrics)
-                print(f"  ⚠️ Episode ended early at step {step_idx}, skipping model action")
-                continue
-
-            # ── Inject model's action at step_idx ─────────────────────
+            # ── Inject the model's action ─────────────────────────────
             parsed = env._parse_action(completion)
-            env.step(completion)
-            print(f"  [Step {step_idx}] MODEL: {env._format_step_log(parsed, completion)}")
+            action_type = parsed["action_type"]
+            invalid_before = env.env._invalid_action_count
+            env.step(parsed)
+            invalid = env.env._invalid_action_count > invalid_before
+            print(f"  [Step {step}] MODEL: {env._format_step_log(parsed, completion)}")
 
             # ── Hold penalty: punish holding when dispatch was possible ─
             hold_penalty = 0.0
-            if parsed.get("action_type") == "hold":
-                obs_after = env._obs or {}
+            if action_type == "hold":
+                obs_after = env._obs
                 active = obs_after.get("active_calls", [])
                 units = obs_after.get("unit_statuses", [])
                 has_pending = any(c.get("assigned_unit") is None for c in active)
@@ -278,33 +247,38 @@ def make_reward_fn(
                     hold_penalty = -0.15
 
             # ── Continue to episode end with greedy reference ─────────
-            for cont_step in range(step_idx + 1, max_steps):
-                if env._obs and env._obs.get("done"):
-                    break
+            for cont_step in range(step + 1, max_steps):
                 action = greedy_action(env._obs)
-                env.step(json.dumps(action))
+                env.step(action)
                 # Only print first and last few continuation steps
-                if cont_step <= step_idx + 3 or cont_step >= max_steps - 3:
+                if cont_step <= step + 3 or cont_step >= max_steps - 3:
                     print(f"  [Step {cont_step}] GREEDY: {env._format_step_log(action)}")
-                elif cont_step == step_idx + 4:
-                    print(f"  ... ({max_steps - step_idx - 8} greedy steps omitted) ...")
+                elif cont_step == step + 4:
+                    print(f"  ... ({max_steps - step - 8} greedy steps omitted) ...")
 
-            episode_reward = (env.reward if env.reward is not None else 0.0) + hold_penalty
-            rewards.append(float(episode_reward))
+            episode_reward = env.reward + hold_penalty
+            rewards.append(episode_reward)
+            # Greedy plays the other 79 steps, so report the rates of the model's action only
+            reward_fn.recent_metrics.append({
+                **env.metrics,
+                "invalid_action_rate": float(invalid),
+                "hold_rate": float(action_type == "hold"),
+                "valid_action_rate": float(not invalid and action_type != "hold"),
+                "dispatch_rate": float(not invalid and action_type == "dispatch"),
+            })
 
             print(
                 f"  ✅ DONE | reward={episode_reward:.3f} | "
                 f"parse_fails={env.parse_failures}"
             )
 
-            # Write trajectory
             if traj_file:
                 traj_file.write(
                     json.dumps(
                         {
-                            "seed": seed,
+                            "seed": seed_i,
                             "difficulty": diff,
-                            "step_idx": step_idx,
+                            "step_idx": step,
                             "reward": episode_reward,
                             "model_action": completion,
                         },
@@ -315,14 +289,14 @@ def make_reward_fn(
                 traj_file.flush()
 
         # TRL passes the completions of one prompt consecutively
-        for (seed, step), group in itertools.groupby(
-            zip(zip(seeds, step_indices), rewards), key=lambda pair: pair[0]
+        for _, group in itertools.groupby(
+            zip(zip(seed, step_idx), rewards), key=lambda pair: pair[0]
         ):
             reward_fn.recent.append([r for _, r in group])
         return rewards
 
     reward_fn.difficulty = None  # difficulty of the latest rollout
-    reward_fn.recent_metrics = []  # env.get_ground_truth() of each rollout
+    reward_fn.recent_metrics = []  # outcome and action rates of each rollout
     reward_fn.recent = []  # reward groups since the last log call
     return reward_fn
 
@@ -372,7 +346,8 @@ class CurriculumDataset:
 
 def main():
     parser = argparse.ArgumentParser(
-        description="DispatchR GRPO training with TRL GRPOTrainer (A100-optimised)"
+        description="DispatchR GRPO training with TRL GRPOTrainer (A100-optimised)",
+        allow_abbrev=False,
     )
     parser.add_argument(
         "--model",
@@ -384,8 +359,15 @@ def main():
         ),
     )
     parser.add_argument(
-        "--max-steps", "--episodes", dest="max_steps", type=int, default=500,
-        help="Optimizer steps to train for. (--episodes is the old name.)",
+        "--use-unsloth", action="store_true",
+        help="Load the model with Unsloth's optimised kernels, for 24GB GPUs. Generates with batched "
+             "transformers.generate() instead of vLLM, whose KV cache would not leave room for training.",
+    )
+    parser.add_argument(
+        "--load-in-4bit", action="store_true", help="4-bit quantisation (only with --use-unsloth).",
+    )
+    parser.add_argument(
+        "--max-steps", type=int, default=500, help="Optimizer steps to train for.",
     )
     parser.add_argument(
         "--batch-size",
@@ -458,12 +440,6 @@ def main():
         help="Print metrics every N training steps.",
     )
     parser.add_argument(
-        "--save-every",
-        type=int,
-        default=25,
-        help="Save model checkpoint every N training steps.",
-    )
-    parser.add_argument(
         "--cache-dir",
         type=str,
         default="/data/trajectory_cache",
@@ -512,6 +488,9 @@ def main():
         help="Enable TensorBoard logging (always saved to output_dir/runs).",
     )
     args = parser.parse_args()
+    if args.load_in_4bit and not args.use_unsloth:
+        parser.error("--load-in-4bit needs --use-unsloth")
+    use_vllm = not (args.no_vllm or args.use_unsloth)
 
     os.makedirs(args.output_dir, exist_ok=True)
 
@@ -552,10 +531,10 @@ def main():
             # model weights ~8GB, so vLLM needs at least 14GB total.
             vllm_mem_util = 0.35
             print(f"  Detected mid-range GPU — vLLM memory util = {vllm_mem_util}")
-        if vram_gb < 30 and not args.no_vllm:
+        if vram_gb < 30 and use_vllm:
             print(
                 "WARN: <30GB VRAM detected. vLLM colocate may OOM. "
-                "Consider --no-vllm or a larger GPU."
+                "Consider --use-unsloth, --no-vllm or a larger GPU."
             )
     else:
         print("No CUDA GPU found — training on CPU (very slow).")
@@ -567,11 +546,28 @@ def main():
             f"may OOM. Consider --max-completion-length 512 or --batch-size 4."
         )
 
-    # ── Tokenizer ─────────────────────────────────────────────────────
-    print(f"\nLoading tokenizer: {args.model}")
-    tokenizer = AutoTokenizer.from_pretrained(
-        args.model, trust_remote_code=True
-    )
+    # ── Model and tokenizer ───────────────────────────────────────────
+    lora = {
+        "r": args.lora_r,
+        "lora_alpha": args.lora_alpha,
+        "target_modules": ["q_proj", "k_proj", "v_proj", "o_proj"],
+        "bias": "none",
+    }
+    peft_config = None
+    print(f"\nLoading: {args.model}")
+    if args.use_unsloth:
+        from unsloth import FastLanguageModel
+
+        model, tokenizer = FastLanguageModel.from_pretrained(
+            model_name=args.model, load_in_4bit=args.load_in_4bit, max_seq_length=4096, dtype=torch.bfloat16
+        )
+        if args.lora_r > 0:
+            model = FastLanguageModel.get_peft_model(model, use_rslora=True, **lora)
+    else:
+        model = args.model
+        tokenizer = AutoTokenizer.from_pretrained(args.model, trust_remote_code=True)
+        if args.lora_r > 0:
+            peft_config = LoraConfig(task_type=TaskType.CAUSAL_LM, lora_dropout=0.05, **lora)
     if tokenizer.pad_token is None:
         tokenizer.pad_token = tokenizer.eos_token
 
@@ -609,28 +605,10 @@ def main():
 
     # ── Reward function ───────────────────────────────────────────────
     reward_fn = make_reward_fn(
-        tokenizer=tokenizer,
         cache_dir=args.cache_dir,
         n_seeds=args.n_seeds,
-        max_steps=MAX_STEPS,
-        max_new_tokens=args.max_completion_length,
         trajectory_path=args.trajectory_file,
     )
-
-    # ── Architecture note ─────────────────────────────────────────────
-    # DispatchR has 80 steps with a NEW observation each step (calls appear,
-    # units move, traffic changes). TRL's GRPOTrainer generates one completion
-    # per dataset row and trains only on that completion's tokens.
-    #
-    # Our fix: each dataset row is a RANDOM STEP from a greedy trajectory.
-    #   1. Build cache: run greedy episodes, save action sequences.
-    #   2. Sample random steps: replay episode to step t, capture observation.
-    #   3. TRL generates action for that observation (fast, batched via vLLM).
-    #   4. reward_fn replays cached steps 0..t-1, injects model action at t,
-    #      continues t+1..end with greedy reference. Returns episode reward.
-    #
-    # The model learns to map ANY observation to a good action, not just
-    # the empty-city step-0 state. Reward variance comes from model vs greedy.
 
     # ── GRPOConfig ────────────────────────────────────────────────────
     requested_num_generations = args.num_generations
@@ -649,7 +627,7 @@ def main():
         max_completion_length=args.max_completion_length,
         num_generations=effective_num_generations,  # keep multiple completions per prompt for stable GRPO variance
         generation_batch_size=effective_num_generations,  # one GRPO group per vLLM pass by default
-        use_vllm=not args.no_vllm,
+        use_vllm=use_vllm,
         vllm_mode="colocate",  # vLLM shares GPU with trainer (no extra server)
         vllm_gpu_memory_utilization=vllm_mem_util,  # dynamic: 0.35 on 48GB, 0.40 on 80GB
         temperature=0.7,
@@ -686,27 +664,9 @@ def main():
         hub_private_repo=args.hub_private,
     )
 
-    # ── LoRA config ───────────────────────────────────────────────────
-    peft_config = None
-    if args.lora_r > 0:
-        try:
-            from peft import LoraConfig, TaskType
-
-            peft_config = LoraConfig(
-                task_type=TaskType.CAUSAL_LM,
-                r=args.lora_r,
-                lora_alpha=args.lora_alpha,
-                target_modules=["q_proj", "k_proj", "v_proj", "o_proj"],
-                lora_dropout=0.05,
-                bias="none",
-            )
-            print(f"LoRA: r={args.lora_r}, alpha={args.lora_alpha}")
-        except ImportError:
-            print("WARN: peft not installed — training full model weights.")
-
     # ── Trainer ───────────────────────────────────────────────────────
-    print(f"\nInitialising GRPOTrainer...")
-    print(f"  use_vllm:    {not args.no_vllm}")
+    print("\nInitialising GRPOTrainer...")
+    print(f"  use_vllm:    {use_vllm}")
     print(f"  num_generations: {effective_num_generations}")
     print(f"  batch_size:      {args.batch_size}")
     print(f"  grad_accum:  {args.grad_accum}")
@@ -714,21 +674,13 @@ def main():
     print()
 
     trainer = GRPOTrainer(
-        model=args.model,
+        model=model,
         reward_funcs=reward_fn,
         args=grpo_config,
         train_dataset=dataset,
         processing_class=tokenizer,
         peft_config=peft_config,
     )
-
-    # ── Auto-create HF Hub repo if needed ─────────────────────────────
-    if args.hub_model_id:
-        try:
-            create_repo(args.hub_model_id, repo_type="model", exist_ok=True)
-            print(f"📦 HF Hub repo ready: https://huggingface.co/{args.hub_model_id}")
-        except Exception as e:
-            print(f"[WARN] Could not create HF repo: {e}")
 
     # ── Metrics logging ──────────────────
     _batch_counter = 0
@@ -760,19 +712,16 @@ def main():
             batch_idx=_batch_counter - 1,
             rewards=[r for group in recent for r in group],
             loss=loss,
-            epsilon=0.0,
+            zero_variance_rate=zero_variance,
             difficulty=phase,
             batch_time=now - _last_log,
             env_metrics_list=env_metrics,
         )
         _last_log = now
 
-        # Print metrics
         if _batch_counter % args.log_every == 0:
-            ConsoleReporter.print_batch_report(record, tracker.get_summary(), args.max_steps)
-            print(f"  Signal    zero-variance groups={zero_variance:.0%}")
+            ConsoleReporter.print_batch_report(record, args.max_steps)
 
-        # Save metrics to JSONL
         metric_row = {
             "batch": _batch_counter,
             "difficulty": phase,
@@ -784,27 +733,10 @@ def main():
         metrics_path = os.path.join(args.output_dir, "metrics.jsonl")
         with open(metrics_path, "a", encoding="utf-8") as f:
             f.write(json.dumps(metric_row) + "\n")
+        tracker.save_json(config=vars(args))
 
         if curriculum and phase == curriculum.controller.phase and curriculum.record(mean_reward):
             print(f"\n🎓 CURRICULUM: {phase} -> {curriculum.controller.phase}")
-
-        # Periodic model checkpoint save + HF Hub push
-        if _batch_counter % args.save_every == 0:
-            ckpt_path = os.path.join(
-                args.output_dir, f"checkpoint-{_batch_counter}"
-            )
-            trainer.save_model(ckpt_path)
-            tokenizer.save_pretrained(ckpt_path)
-            print(f"💾 Saved checkpoint to {ckpt_path}")
-
-            if args.hub_model_id:
-                try:
-                    trainer.push_to_hub(
-                        commit_message=f"Checkpoint {_batch_counter}"
-                    )
-                    print(f"🚀 Pushed checkpoint-{_batch_counter} to HF Hub")
-                except Exception as e:
-                    print(f"[WARN] HF push failed: {e}")
 
     trainer.log = _log_with_metrics
 
@@ -815,10 +747,10 @@ def main():
     print("=" * 60)
     trainer.train()
 
-    plotter = TrainingPlotter(tracker)
-    for path in (plotter.generate(), plotter.generate_simple_plot()):
-        if path:
-            print(f"Saved plot to {path}")
+    ConsoleReporter.print_final_summary(tracker.get_summary())
+    plotter = TrainingPlotter(tracker.records, tracker.episode_rewards, args.output_dir)
+    plotter.generate()
+    plotter.generate_simple_plot()
 
     # ── Final save ────────────────────────────────────────────────────
     final_path = os.path.join(args.output_dir, "final")
@@ -826,7 +758,7 @@ def main():
     tokenizer.save_pretrained(final_path)
     print(f"\nSaved final model to {final_path}")
 
-    if args.hub_model_id:
+    if args.push_to_hub:
         try:
             trainer.push_to_hub(
                 commit_message="Final checkpoint — training complete"

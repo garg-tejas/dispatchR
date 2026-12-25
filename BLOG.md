@@ -170,7 +170,7 @@ The same policy now scores -1.64, and tests keep it that way. The README has the
   <img src="images/training-loop.png" width="650"/>
 </p>
 
-<p align="center"><i>The loop in our hand-written GRPO trainers, now in legacy/</i></p>
+<p align="center"><i>The loop in our hand-written GRPO trainers</i></p>
 
 We trained using **GRPO (Group Relative Policy Optimization)**.
 

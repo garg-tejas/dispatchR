@@ -1,31 +1,21 @@
 #!/usr/bin/env python3
-"""Launch DispatchR GRPO training on Hugging Face Jobs.
-
-Supports both the hand-rolled Unsloth script (L4) and the new
-TRL-native script (A100 / L40S).
+"""Launch DispatchR GRPO training (train_trl_grpo.py) on Hugging Face Jobs.
 
 Usage:
-    # L40S — TRL script (best availability, 48GB, fast)
     export HF_TOKEN=hf_...
-    python scripts/launch_hf_job.py \\
-        --flavor l40s \\
-        --script trl \\
-        --episodes 500 \\
+
+    # L40S (best availability, 48GB, fast)
+    python scripts/launch_hf_job.py --flavor l40sx1 --max-steps 500 --hub-model-id username/dispatchr-grpo
+
+    # A100 Large (fastest, 80GB, often queued)
+    python scripts/launch_hf_job.py --flavor a100-large --max-steps 500 --hub-model-id username/dispatchr-grpo
+
+    # L4 (24GB), with a 4-bit model through Unsloth
+    python scripts/launch_hf_job.py --flavor l4x1 --use-unsloth --max-steps 200 \\
         --hub-model-id username/dispatchr-grpo
 
-    # A100 Large — TRL script (fastest, 80GB, often queued)
-    python scripts/launch_hf_job.py \\
-        --flavor a100-large \\
-        --script trl \\
-        --episodes 500 \\
-        --hub-model-id username/dispatchr-grpo
-
-    # L4 — TRL script (main training path)
-    python scripts/launch_hf_job.py \\
-        --flavor l4x1 \\
-        --script trl \\
-        --episodes 200 \\
-        --hub-model-id username/dispatchr-grpo
+HF_TOKEN, and WANDB_API_KEY if it is set, are sent as job secrets. Add --dry-run
+to see the job without starting it.
 """
 
 import argparse
@@ -36,89 +26,36 @@ import sys
 
 # ── GPU flavors and their VRAM ─────────────────────────────────────────────
 FLAVORS = {
-    "l4x1":       {"vram_gb": 24,  "price": "$0.80/hr",  "recommended_script": "trl"},
-    "a10g-large": {"vram_gb": 24,  "price": "$1.50/hr",  "recommended_script": "trl"},
-    "l40sx1":       {"vram_gb": 48,  "price": "$1.80/hr",  "recommended_script": "trl"},
-    "a100-large": {"vram_gb": 80,  "price": "$2.50/hr",  "recommended_script": "trl"},
+    "l4x1":       {"vram_gb": 24,  "price": "$0.80/hr"},
+    "a10g-large": {"vram_gb": 24,  "price": "$1.50/hr"},
+    "l40sx1":       {"vram_gb": 48,  "price": "$1.80/hr"},
+    "a100-large": {"vram_gb": 80,  "price": "$2.50/hr"},
 }
 
-# ── Dependencies per script ────────────────────────────────────────────────
-DEPS_UNSLOTH = [
-    "unsloth",
-    "transformers",
-    "accelerate",
-    "datasets",
-    "trl",
+DEFAULT_MODEL = "Qwen/Qwen3-4B"
+DEFAULT_UNSLOTH_MODEL = "unsloth/Qwen3-4B-Thinking-2507-bnb-4bit"
+
+DEPS = [
+    "torch>=2.3",
+    "transformers>=5.2",
+    "accelerate>=0.34",
+    "datasets>=2.20",
+    "peft>=0.15",
     "numpy",
     "networkx",
     "matplotlib",
-    "huggingface-hub",
     "jmespath",
-    "openenv-core[core]",
-    "peft",
-]
-
-DEPS_TRL = [
-    "torch>=2.3",
-    "transformers>=4.45",
-    "accelerate>=0.34",
-    "datasets>=2.20",
-    "trl>=0.15",          # GRPOTrainer with use_vllm support
-    "vllm>=0.11,<0.19",   # TRL currently supports vLLM 0.11.x to 0.18.x
-    "peft>=0.12",
-    "numpy",
-    "networkx",
     "huggingface-hub",
     "openenv-core[core]",
-    "wandb",              # experiment tracking
-]
-
-DEPS_GRPO = [
-    "torch>=2.3",
-    "transformers>=4.45",
-    "accelerate>=0.34",
-    "datasets>=2.20",
-    "peft>=0.12",
-    "numpy",
-    "networkx",
-    "huggingface-hub",
-    "openenv-core[core]",
-    "wandb",              # experiment tracking
+    "wandb",
 ]
 
 
-def get_hf_token() -> str:
-    token = os.environ.get("HF_TOKEN", "").strip()
-    if not token:
-        print("ERROR: HF_TOKEN not set.\n  export HF_TOKEN=hf_your_token")
-        sys.exit(1)
-    return token
-
-
-def build_unsloth_cmd(args) -> str:
-    """Shell command for the hand-rolled Unsloth training script."""
+def build_train_cmd(args) -> str:
+    """Shell command for train_trl_grpo.py."""
     train_args = [
-        f"--model {args.model_unsloth}",
-        f"--episodes {args.episodes}",
-        f"--batch-size {args.batch_size}",
-        f"--max-completion-length {args.max_completion_length}",
-        "--output-dir /data/outputs",
-        "--trajectory-file /data/outputs/trajectory.jsonl",
-        "--push-to-hub",
-        f"--hub-model-id {args.hub_model_id}",
-    ]
-    if not args.no_curriculum:
-        train_args.append("--curriculum")
-
-    train_cmd = "python legacy/train_unsloth_grpo.py " + " ".join(train_args)
-    return _wrap_pipeline(args, train_cmd, "train_unsloth_grpo.py")
-
-
-def build_trl_cmd(args) -> str:
-    """Shell command for the TRL-native training script (L40S/A100)."""
-    train_args = [
-        f"--model {args.model_trl}",
-        f"--max-steps {args.episodes}",
+        f"--model {args.model}",
+        f"--max-steps {args.max_steps}",
         f"--batch-size {args.batch_size}",
         f"--n-seeds {args.n_seeds}",
         f"--max-completion-length {args.max_completion_length}",
@@ -131,11 +68,13 @@ def build_trl_cmd(args) -> str:
         "--push-to-hub",
         f"--hub-model-id {args.hub_model_id}",
     ]
+    if args.use_unsloth:
+        train_args.append("--use-unsloth --load-in-4bit")
     if not args.no_curriculum:
         train_args.append("--curriculum")
         train_args.append(f"--curriculum-threshold {args.curriculum_threshold}")
+    train_args.append(f"--wandb-project '{args.wandb_project}'")
     if args.wandb_project:
-        train_args.append(f"--wandb-project {args.wandb_project}")
         if args.wandb_entity:
             train_args.append(f"--wandb-entity {args.wandb_entity}")
         if args.wandb_run_name:
@@ -143,51 +82,20 @@ def build_trl_cmd(args) -> str:
     if args.tensorboard:
         train_args.append("--tensorboard")
 
-    train_cmd = "python train_trl_grpo.py " + " ".join(train_args)
-    return _wrap_pipeline(args, train_cmd, "train_trl_grpo.py")
+    return "python train_trl_grpo.py " + " ".join(train_args)
 
 
-def build_grpo_cmd(args) -> str:
-    """Shell command for the hand-rolled GRPO script (L40S / A100)."""
-    train_args = [
-        f"--model {args.model_grpo}",
-        f"--episodes {args.episodes}",
-        f"--batch-size {args.batch_size}",
-        f"--max-completion-length {args.max_completion_length}",
-        "--output-dir /data/outputs",
-        "--trajectory-file /data/outputs/trajectory.jsonl",
-        "--push-to-hub",
-        f"--hub-model-id {args.hub_model_id}",
-    ]
-    if not args.no_curriculum:
-        train_args.append("--curriculum")
-
-    train_cmd = "python legacy/train_grpo.py " + " ".join(train_args)
-    return _wrap_pipeline(args, train_cmd, "train_grpo.py")
-
-
-def _wrap_pipeline(args, train_cmd: str, script_name: str) -> str:
-    """Wrap train command with git clone, before/after inference, and artifact upload."""
+def build_job_cmd(args) -> str:
+    """Clone, train, optionally run inference before and after, then upload the artifacts."""
     parts = [
         f"git clone {args.github_repo} /workspace",
         "cd /workspace",
-        # Install deps
-        "pip install -q 'trl>=0.15' 'vllm>=0.11,<0.19' 'peft>=0.12' 'openenv-core[core]' wandb matplotlib 2>&1 | tail -5",
     ]
-    # Pass WANDB_API_KEY if available
-    wandb_key = os.environ.get("WANDB_API_KEY", "").strip()
-    if wandb_key and args.wandb_project:
-        parts.append(f"export WANDB_API_KEY={wandb_key}")
+    inference = "python inference.py " + ("--use-unsloth --load-in-4bit " if args.use_unsloth else "")
 
     if args.before_after:
-        model_for_inference = {
-            "trl": args.model_trl,
-            "unsloth": args.model_unsloth,
-            "grpo": args.model_grpo,
-        }[args.script]
         before_cmd = (
-            f"python inference.py "
-            f"--model-path {model_for_inference} "
+            f"{inference}--model-path {args.model} "
             f"--max-new-tokens {args.max_completion_length} "
             "--episodes 3 --difficulty learning "
             "--output /data/outputs/before_inference.json "
@@ -195,12 +103,11 @@ def _wrap_pipeline(args, train_cmd: str, script_name: str) -> str:
         )
         parts.append(f"echo '=== Before Inference ===' && {before_cmd}")
 
-    parts.append(f"echo '=== Training ({script_name}) ===' && {train_cmd}")
+    parts.append(f"echo '=== Training ===' && {build_train_cmd(args)}")
 
     if args.before_after:
         after_cmd = (
-            "python inference.py "
-            "--model-path /data/outputs/final "
+            f"{inference}--model-path /data/outputs/final "
             f"--max-new-tokens {args.max_completion_length} "
             "--episodes 3 --difficulty learning "
             "--output /data/outputs/after_inference.json "
@@ -218,6 +125,7 @@ def _wrap_pipeline(args, train_cmd: str, script_name: str) -> str:
         "api.create_repo(repo_id=repo, repo_type='dataset', exist_ok=True); "
         "files = ["
         "  '/data/outputs/metrics.json',"
+        "  '/data/outputs/metrics.csv',"
         "  '/data/outputs/metrics.jsonl',"
         "  '/data/outputs/trajectory.jsonl',"
         "  '/data/outputs/before_inference.json',"
@@ -247,27 +155,16 @@ def main():
         choices=list(FLAVORS.keys()),
         help="GPU flavor. l40sx1 (48GB, $1.80/hr) is best availability and sufficient for Qwen3-4B.",
     )
-    parser.add_argument(
-        "--script",
-        default="trl",
-        choices=["trl", "unsloth", "grpo"],
-        help=(
-            "'trl' = TRL-native with trajectory cache (L40S/A100, vLLM, recommended). "
-            "'unsloth' = hand-rolled loop (L4, BNB quantization). "
-            "'grpo' = custom GRPO loop (L40S/A100, no vLLM, slower but trains all steps)."
-        ),
-    )
     parser.add_argument("--timeout", default="8h")
     parser.add_argument("--dry-run", action="store_true")
 
     # ── Training config ───────────────────────────────────────────────
-    parser.add_argument("--episodes",    type=int,   default=500,
-                        help="Optimizer steps for the TRL script; episodes for the legacy scripts.")
+    parser.add_argument("--max-steps",   type=int,   default=500, help="Optimizer steps.")
     parser.add_argument("--batch-size",  type=int,   default=8)
     parser.add_argument("--grad-accum",  type=int,   default=2,
-                        help="Gradient accumulation steps (TRL script only).")
+                        help="Gradient accumulation steps.")
     parser.add_argument("--n-seeds",     type=int,   default=1000,
-                        help="Dataset manifest size (TRL script only).")
+                        help="Dataset manifest size.")
     parser.add_argument("--max-completion-length", type=int, default=256)
     parser.add_argument(
         "--num-generations",
@@ -288,19 +185,12 @@ def main():
         help="Random steps sampled per episode into dataset. 7 x 1000 seeds = 7000 rows.",
     )
     parser.add_argument(
-        "--model-trl",
-        default="Qwen/Qwen3-4B",
-        help="Model for TRL script. Must be BF16-compatible (no BNB).",
+        "--model",
+        help=f"Model to train (default: {DEFAULT_MODEL}, or {DEFAULT_UNSLOTH_MODEL} with --use-unsloth).",
     )
     parser.add_argument(
-        "--model-unsloth",
-        default="unsloth/Qwen3-4B-Thinking-2507-bnb-4bit",
-        help="Model for Unsloth script.",
-    )
-    parser.add_argument(
-        "--model-grpo",
-        default="Qwen/Qwen3-4B",
-        help="Model for custom GRPO script. BF16 on L40S/A100.",
+        "--use-unsloth", action="store_true",
+        help="Train a 4-bit model through Unsloth, without vLLM. For 24GB GPUs.",
     )
     parser.add_argument("--no-curriculum",  action="store_true",
                         help="Train at one fixed difficulty.")
@@ -345,31 +235,12 @@ def main():
     )
     args = parser.parse_args()
 
-    # ── Build job command ─────────────────────────────────────────────
-    if args.script == "trl":
-        job_cmd = build_trl_cmd(args)
-        deps    = DEPS_TRL
-        model   = args.model_trl
-    elif args.script == "grpo":
-        job_cmd = build_grpo_cmd(args)
-        deps    = DEPS_GRPO
-        model   = args.model_grpo
-    else:
-        job_cmd = build_unsloth_cmd(args)
-        deps    = DEPS_UNSLOTH
-        model   = args.model_unsloth
+    args.model = args.model or (DEFAULT_UNSLOTH_MODEL if args.use_unsloth else DEFAULT_MODEL)
 
-    hf_token = get_hf_token()
+    job_cmd = build_job_cmd(args)
+    if not args.dry_run and not os.environ.get("HF_TOKEN"):
+        sys.exit("ERROR: HF_TOKEN not set.\n  export HF_TOKEN=hf_your_token")
     flavor_info = FLAVORS[args.flavor]
-
-    # ── Warn on mismatched flavor / script ────────────────────────────
-    recommended = flavor_info["recommended_script"]
-    if recommended != args.script:
-        print(
-            f"WARN: --flavor {args.flavor} is optimised for '{recommended}' "
-            f"but you chose --script {args.script}.\n"
-            f"      This will work but may be slower or hit OOM.\n"
-        )
 
     # ── Assemble hf CLI command ───────────────────────────────────────
     cmd = [
@@ -377,13 +248,15 @@ def main():
         "--flavor", args.flavor,
         "--timeout", args.timeout,
     ]
-    for dep in deps:
+    for dep in DEPS + (["trl>=1.0", "unsloth"] if args.use_unsloth else ["trl[vllm]>=1.0"]):
         cmd += ["--with", dep]
+    # Named without a value: the hf CLI reads it from this environment and hides it in the job
+    cmd += ["--secrets", "HF_TOKEN"]
+    if args.wandb_project and os.environ.get("WANDB_API_KEY"):
+        cmd += ["--secrets", "WANDB_API_KEY"]
     cmd += [
-        "--env", f"HF_TOKEN={hf_token}",
         "--label", "project=dispatchr",
-        "--label", f"script={args.script}",
-        "--label", f"model={model.split('/')[-1]}",
+        "--label", f"model={args.model.split('/')[-1]}",
         "--", "bash", "-c", job_cmd,
     ]
 
@@ -393,13 +266,11 @@ def main():
     print("=" * 60)
     print(f"  Flavor:       {args.flavor}  ({flavor_info['vram_gb']}GB VRAM, {flavor_info['price']})")
     print(f"  Curriculum:   {'yes' if not args.no_curriculum else 'no'}")
-    print(f"  Script:       {args.script}")
-    print(f"  Model:        {model}")
-    print(f"  Episodes:     {args.episodes}")
+    print(f"  Model:        {args.model}{'  (Unsloth, 4-bit)' if args.use_unsloth else ''}")
+    print(f"  Max steps:    {args.max_steps}")
     print(f"  Batch size:   {args.batch_size}")
-    if args.script == "trl":
-        print(f"  Grad accum:   {args.grad_accum}  (eff. batch = {args.batch_size * args.grad_accum})")
-        print(f"  Seeds:        {args.n_seeds}")
+    print(f"  Grad accum:   {args.grad_accum}  (eff. batch = {args.batch_size * args.grad_accum})")
+    print(f"  Seeds:        {args.n_seeds}")
     print(f"  Max tokens:   {args.max_completion_length}")
     print(f"  Timeout:      {args.timeout}")
     print(f"  Hub ID:       {args.hub_model_id}")
@@ -409,8 +280,7 @@ def main():
 
     if args.dry_run:
         print("[DRY RUN] hf CLI command:")
-        redacted = [f"HF_TOKEN=***" if v.startswith("HF_TOKEN=hf_") else v for v in cmd]
-        print(" \\\n  ".join(redacted))
+        print(" \\\n  ".join(cmd))
         print("\n[DRY RUN] Job pipeline:")
         for i, part in enumerate(job_cmd.split(" && "), 1):
             print(f"  {i}. {part[:120]}{'...' if len(part) > 120 else ''}")
