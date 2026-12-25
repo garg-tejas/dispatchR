@@ -172,14 +172,11 @@ class DispatcherEnvironment:
 
         return self._build_observation(reward=0.0)
 
-    def set_full_visibility(self, enabled: bool = True) -> None:
-        """Turn radio delay off (or back on). The setting survives ``reset()``."""
-        if enabled:
-            self.radio_buffer.delay_prob = 0.0
-            for u in self.units:
-                self._confirm_status(u)
-        else:
-            self.radio_buffer.delay_prob = RADIO_DELAY_PROB
+    def set_full_visibility(self) -> None:
+        """Turn radio delay off. The setting survives ``reset()``."""
+        self.radio_buffer.delay_prob = 0.0
+        for u in self.units:
+            self._confirm_status(u)
 
     def step(self, action: Dict[str, Any]) -> Dict[str, Any]:
         """Execute one dispatch step."""

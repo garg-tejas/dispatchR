@@ -9,7 +9,7 @@ def quiet_env(seed=0, difficulty="warmup"):
     """An environment with no scheduled calls, no radio delay and reliable units."""
     env = DispatcherEnvironment(seed=seed)
     env.reset(difficulty)
-    env.set_full_visibility(True)
+    env.set_full_visibility()
     env._next_call_step = float("inf")
     for unit in env.units:
         unit.reliability = 1.0

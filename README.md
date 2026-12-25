@@ -22,7 +22,7 @@ tags:
 
 One agent runs six emergency units across a 20-node city for an 80-minute shift. Callers mislead, radios go silent, bridges collapse, and every patient has a deadline the agent cannot see. Built for the Meta PyTorch OpenEnv Hackathon (India, April 2026), then audited and hardened.
 
-**Status:** 120+ tests passing in CI, up from 47. Training pipeline validated on L4. Ready for HF Hub Jobs.
+**Status:** 150+ tests passing in CI, up from 47. Training pipeline validated on L4. Ready for HF Hub Jobs.
 
 **Links:** [Hugging Face Space](https://huggingface.co/spaces/ggtejas/dispatcher) · [Trained adapter and logs](https://huggingface.co/ggtejas/dispatchr-grpo) · [Project writeup](BLOG.md) · [Training curves](docs/training-run.png) · [Episode replay viewer](replay.html)
 
