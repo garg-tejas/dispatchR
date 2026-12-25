@@ -42,9 +42,6 @@ Thumbs.db
 .coverage
 htmlcov/
 
-# uv
-uv.lock
-
 *.md
 !README.md
 !BLOG.md

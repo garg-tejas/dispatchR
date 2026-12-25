@@ -188,7 +188,7 @@ def main():
     args = parser.parse_args()
 
     if LLM is None or SamplingParams is None:
-        print("[ERROR] vLLM not installed. Install: pip install vllm")
+        print("[ERROR] vLLM not installed. Install: uv pip install vllm")
         return
 
     print("=" * 60)

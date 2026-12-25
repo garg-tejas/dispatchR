@@ -515,7 +515,7 @@ def main():
             report_to.append("wandb")
             print(f"📊 W&B: https://wandb.ai/{args.wandb_entity or '~'}/{args.wandb_project}/runs/{wandb.run.id}")
         except ImportError:
-            print("[WARN] wandb not installed. Install: pip install wandb")
+            print("[WARN] wandb not installed. Install: uv pip install wandb")
         except Exception as e:
             print(f"[WARN] wandb init failed: {e}")
 

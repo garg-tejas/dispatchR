@@ -151,7 +151,7 @@ def main():
             )
             FastLanguageModel.for_inference(model)
         except ImportError as exc:
-            raise SystemExit("unsloth not installed. Run without --use-unsloth or: pip install unsloth") from exc
+            raise SystemExit("unsloth not installed. Run without --use-unsloth or: uv pip install unsloth") from exc
     else:
         tokenizer = AutoTokenizer.from_pretrained(args.model_path, trust_remote_code=True)
         model = AutoModelForCausalLM.from_pretrained(

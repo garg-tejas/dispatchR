@@ -15,10 +15,10 @@ jobs:
         python-version: ["3.10", "3.12"]
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: astral-sh/setup-uv@v5
         with:
+          version: "0.13.4"
           python-version: ${{ matrix.python-version }}
-          cache: pip
-          cache-dependency-path: pyproject.toml
-      - run: pip install -e ".[dev]"
-      - run: python -m pytest tests/ -q
+          enable-cache: true
+      - run: uv sync --locked --extra dev
+      - run: uv run --no-sync python -m pytest tests/ -q

@@ -4,8 +4,8 @@
 #
 # Design choices:
 #   - python:3.11-slim (not openenv-base) → smaller image, faster build
-#   - pip (not uv) → works in standard HF Spaces build environment
-#   - single-stage (not multi-stage) → simpler, no uv.lock dependency
+#   - uv sync from uv.lock → the same versions CI tests
+#   - single-stage (not multi-stage) → simpler
 #   - USER 1000 → required by HF Spaces
 #   - port 7860 → HF Spaces proxy port
 #   - only runtime deps → no training libraries
@@ -16,6 +16,8 @@ ENV DEBIAN_FRONTEND=noninteractive
 ENV PYTHONUNBUFFERED=1
 ENV PYTHONDONTWRITEBYTECODE=1
 
+COPY --from=ghcr.io/astral-sh/uv:0.13.4 /uv /usr/local/bin/uv
+
 # Install minimal system deps
 RUN apt-get update && apt-get install -y --no-install-recommends \
     git curl \
@@ -25,20 +27,17 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 RUN useradd -m -u 1000 user
 WORKDIR /app
 USER 1000
-ENV PATH="/home/user/.local/bin:${PATH}"
+ENV UV_PROJECT_ENVIRONMENT=/home/user/.venv \
+    UV_COMPILE_BYTECODE=1 \
+    UV_LINK_MODE=copy \
+    UV_PYTHON_DOWNLOADS=never
+ENV PATH="/home/user/.venv/bin:${PATH}"
 ENV PYTHONPATH="/app:$PYTHONPATH"
 ENV ENABLE_WEB_INTERFACE=true
 
-# Copy and install ONLY runtime dependencies (no training libs)
-COPY --chown=user pyproject.toml .
-RUN pip install --no-cache-dir --user \
-    "openenv-core[core]>=0.2.3" \
-    "numpy>=1.25.0" \
-    "networkx>=3.0" \
-    "pydantic>=2.0" \
-    "jmespath>=1.1.0" \
-    "fastapi>=0.110.0" \
-    "uvicorn>=0.27.0"
+# Install ONLY the locked runtime dependencies (no training libs)
+COPY --chown=user pyproject.toml uv.lock ./
+RUN uv sync --locked --no-dev --no-install-project --no-cache
 
 # Copy environment code
 COPY --chown=user . .

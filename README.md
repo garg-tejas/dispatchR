@@ -248,7 +248,8 @@ dispatchR/
 
 ```bash
 git clone https://github.com/garg-tejas/dispatchR.git && cd dispatchR
-pip install -e ".[dev]"
+uv sync --extra dev
+source .venv/bin/activate
 
 python -m pytest tests/ -q
 python demo.py --episodes 1 --difficulty expert --delay 0.3   # watch greedy handle a shift
@@ -264,7 +265,7 @@ curl -X POST localhost:7860/reset -H 'Content-Type: application/json' -d '{"seed
 
 HTTP calls are stateless in OpenEnv. Use the WebSocket client in [`client.py`](client.py) to play a full episode.
 
-Render an episode (needs `pip install -e ".[viz]"`):
+Render an episode (needs `uv sync --extra viz` if you skipped `dev`):
 
 ```bash
 python export_episode.py --difficulty expert --seed 100000 --output episode.json
@@ -278,7 +279,8 @@ You can also open `replay.html` in a browser and drop `episode.json` onto it.
 Needs Python 3.10+ and a CUDA GPU (tested on L4 24GB and A100 80GB).
 
 ```bash
-pip install -e ".[train]" vllm      # or skip vllm and pass --no-vllm
+uv venv --allow-existing && source .venv/bin/activate
+uv pip install -e ".[train]" vllm   # or skip vllm and pass --no-vllm
 python train_trl_grpo.py --model Qwen/Qwen3-4B --max-steps 500 --num-generations 4 --curriculum
 ```
 
@@ -330,7 +332,8 @@ hf jobs logs <job-id>
 ### 24GB GPUs: the Unsloth path
 
 ```bash
-pip install -e ".[train]" unsloth
+uv venv --allow-existing && source .venv/bin/activate
+uv pip install -e ".[train]" unsloth
 python train_trl_grpo.py --use-unsloth --load-in-4bit --model unsloth/Qwen3-4B-Thinking-2507-bnb-4bit --max-steps 200 --curriculum
 ```
 
