@@ -1,7 +1,5 @@
 """Tests for city graph and oracle."""
 
-import pytest
-
 from server.city_graph import CityGraph
 
 
@@ -27,19 +25,6 @@ def test_path_exists():
     assert len(path) > 0
     assert path[0] == 0
     assert path[-1] == 19
-
-
-def test_zone_lookup():
-    g = CityGraph()
-    assert g.zone(0) == "downtown"
-    assert g.zone(8) == "hills"
-    assert g.zone(16) == "suburbs"
-
-
-def test_nodes_in_zone():
-    g = CityGraph()
-    assert len(g.nodes_in_zone("downtown")) == 4
-    assert len(g.nodes_in_zone("highway")) == 4
 
 
 def test_reference_time_ignores_disruptions():

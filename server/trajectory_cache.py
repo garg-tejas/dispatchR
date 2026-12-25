@@ -24,9 +24,7 @@ import json
 import os
 from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
-
-import numpy as np
+from typing import Any, Dict, List, Tuple
 
 from .greedy_policy import greedy_action
 from .grpo_env_wrapper import DispatchRGRPOEnv
@@ -44,8 +42,7 @@ def _run_single_episode(args: Tuple[int, str]) -> Dict[str, Any]:
         if obs is None or obs.get("done"):
             break
         action = greedy_action(obs)
-        action_text = json.dumps(action)
-        env.step(action_text)
+        env.step(action)
         steps.append({"step": step_idx, "action": action})
 
     reward = env.reward if env.reward is not None else 0.0
@@ -99,20 +96,6 @@ def build_trajectory_cache(
     return output_path
 
 
-def load_trajectory_cache(cache_path: str) -> List[Dict[str, Any]]:
-    """Load full cache into memory.
-
-    Returns list of episode dicts. For large caches consider streaming
-    with ``iter_trajectory_cache`` instead.
-    """
-    episodes = []
-    with open(cache_path, "r", encoding="utf-8") as f:
-        for line in f:
-            if line.strip():
-                episodes.append(json.loads(line))
-    return episodes
-
-
 def iter_trajectory_cache(cache_path: str):
     """Stream trajectory cache line-by-line (memory-efficient)."""
     with open(cache_path, "r", encoding="utf-8") as f:
@@ -121,96 +104,13 @@ def iter_trajectory_cache(cache_path: str):
                 yield json.loads(line)
 
 
-def sample_dataset_rows(
-    cache_path: str,
-    tokenizer,
-    system_prompt: str,
-    n_samples_per_seed: int = 5,
-    max_step: int = 79,
-    build_chat_prompt_fn=None,
-) -> List[Dict[str, Any]]:
-    """Sample random-step observations from cache to build dataset rows.
-
-    For each episode in the cache, sample ``n_samples_per_seed`` random steps
-    (uniformly), replay the episode to that step, capture the observation,
-    and format it as a prompt.
-
-    Args:
-        cache_path: Path to JSONL cache file.
-        tokenizer: HF tokenizer for chat template formatting.
-        system_prompt: The SYSTEM_PROMPT string.
-        n_samples_per_seed: How many steps to sample per episode.
-        max_step: Maximum step index to sample (inclusive).
-        build_chat_prompt_fn: Callable(tokenizer, system, user) -> str.
-
-    Returns:
-        List of dataset row dicts with keys: seed, difficulty, step_idx, prompt.
-    """
-    rows = []
-
-    for episode in iter_trajectory_cache(cache_path):
-        seed = episode["seed"]
-        difficulty = episode["difficulty"]
-        cached_steps = episode["steps"]
-        n_steps = len(cached_steps)
-
-        if n_steps <= 1:
-            continue
-
-        # Sample step indices (exclude step 0, cap at actual episode length)
-        upper = min(max_step, n_steps - 1)
-        if upper < 1:
-            continue
-
-        sampled_indices = np.random.choice(
-            range(3, upper + 1),
-            size=min(n_samples_per_seed, upper),
-            replace=False,
-        ).tolist()
-
-        # Replay episode and capture observations at sampled steps
-        env = DispatchRGRPOEnv(seed=seed, difficulty=difficulty)
-        env.reset(seed=seed, difficulty=difficulty)
-
-        for step_idx in range(n_steps):
-            obs = env._obs
-            if obs is None or obs.get("done"):
-                break
-
-            if step_idx in sampled_indices:
-                # Format observation as prompt
-                from .prompt_utils import format_observation, build_chat_prompt
-
-                obs_text = format_observation(obs)
-                if build_chat_prompt_fn is not None:
-                    prompt = build_chat_prompt_fn(tokenizer, system_prompt, obs_text)
-                else:
-                    prompt = build_chat_prompt(tokenizer, system_prompt, obs_text)
-
-                rows.append(
-                    {
-                        "seed": seed,
-                        "difficulty": difficulty,
-                        "step_idx": step_idx,
-                        "prompt": prompt,
-                    }
-                )
-
-            # Apply cached action to advance env (convert dict to JSON string)
-            action_dict = cached_steps[step_idx]["action"]
-            env.step(json.dumps(action_dict))
-
-    return rows
-
-
 def replay_steps(env_ref, cached_steps: List[Dict[str, Any]], up_to_step: int) -> None:
     """Replay cached actions on an env up to (but not including) a target step.
 
     Used in reward_fn to quickly reconstruct the state at step ``up_to_step``.
     """
     for step_idx in range(min(up_to_step, len(cached_steps))):
-        action_dict = cached_steps[step_idx]["action"]
-        env_ref.step(json.dumps(action_dict))
+        env_ref.step(cached_steps[step_idx]["action"])
 
 
 def get_cache_path(cache_dir: str, difficulty: str, n_seeds: int) -> str:

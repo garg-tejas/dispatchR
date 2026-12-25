@@ -1,7 +1,5 @@
 """Tests for hospital model and event scheduler."""
 
-import pytest
-
 from server.event_scheduler import EventScheduler
 from server.hospital_model import Hospital, HospitalModel
 
@@ -17,13 +15,6 @@ def test_hospital_reported_status():
     assert h.reported_status() == "accepting"
     h.capacity = 0.2
     assert h.reported_status() == "on_divert"
-
-
-def test_hospital_admission_reduces_capacity():
-    h = Hospital(0, "Test", 1)
-    old_cap = h.capacity
-    h.admit()
-    assert h.capacity < old_cap
 
 
 def test_hospital_model_has_three_hospitals():

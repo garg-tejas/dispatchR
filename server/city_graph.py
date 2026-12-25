@@ -1,12 +1,10 @@
 """City road network with Dijkstra shortest paths for DispatchR."""
 
-import json
-from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Dict, List
 
 import networkx as nx
 
-from .constants import CANONICAL_CITY_EDGES, NODE_ZONES
+from .constants import CANONICAL_CITY_EDGES
 
 
 class CityGraph:
@@ -38,20 +36,6 @@ class CityGraph:
             self._path_lengths[int(source)] = {int(k): float(v) for k, v in lengths.items()}
             self._paths[int(source)] = {int(k): [int(n) for n in v] for k, v in paths.items()}
 
-    def save_paths(self, path: Path) -> None:
-        """Save pre-computed paths to JSON for fast reload."""
-        data = {
-            "path_lengths": self._path_lengths,
-            "paths": {str(k): {str(kk): vv for kk, vv in v.items()} for k, v in self._paths.items()},
-        }
-        path.write_text(json.dumps(data))
-
-    def load_paths(self, path: Path) -> None:
-        """Load pre-computed paths from JSON."""
-        data = json.loads(path.read_text())
-        self._path_lengths = {int(k): {int(kk): vv for kk, vv in v.items()} for k, v in data["path_lengths"].items()}
-        self._paths = {int(k): {int(kk): vv for kk, vv in v.items()} for k, v in data["paths"].items()}
-
     def update_edge_weight(self, u: int, v: int, new_weight: float) -> None:
         """Update edge weight and recompute all shortest paths.
 
@@ -59,8 +43,6 @@ class CityGraph:
         changes road conditions. For a 20-node graph, full recomputation is
         fast enough to guarantee correctness.
         """
-        if not self.graph.has_edge(u, v):
-            return
         self.graph[u][v]["weight"] = new_weight
         self._precompute_paths()
 
@@ -74,22 +56,6 @@ class CityGraph:
 
     def nodes(self) -> List[int]:
         return list(self.graph.nodes())
-
-    def edges(self) -> List[Tuple[int, int, Dict]]:
-        return list(self.graph.edges(data=True))
-
-    def neighbors(self, node: int) -> List[int]:
-        return list(self.graph.neighbors(node))
-
-    def zone(self, node: int) -> str:
-        return NODE_ZONES.get(node, "unknown")
-
-    def nodes_in_zone(self, zone: str) -> List[int]:
-        return [n for n, z in NODE_ZONES.items() if z == zone]
-
-    def all_nodes_within(self, origin: int, threshold: float) -> List[int]:
-        """Return all nodes reachable within threshold minutes."""
-        return [n for n, d in self._path_lengths.get(origin, {}).items() if d <= threshold]
 
     def reference_time(self, station_nodes: List[int], destination: int) -> float:
         """Travel time from the nearest home station on undisrupted roads.

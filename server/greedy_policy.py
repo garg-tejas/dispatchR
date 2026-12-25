@@ -6,8 +6,7 @@ Provides a fast, deterministic heuristic dispatcher that can be used as:
 - An exploration fallback during training
 """
 
-import json
-from typing import Any, Dict, List
+from typing import Any, Dict
 
 from .city_graph import CityGraph
 
@@ -18,7 +17,7 @@ _CITY_GRAPH = CityGraph()
 def greedy_action(obs: Dict[str, Any]) -> Dict[str, Any]:
     """Greedy dispatch: closest idle unit to highest-priority pending call.
 
-    Priority ordering: cardiac > trauma > fire > false_alarm.
+    Priority ordering: cardiac > trauma > fire.
     Uses graph travel time (not Manhattan distance) for correctness.
 
     Returns:
@@ -31,19 +30,12 @@ def greedy_action(obs: Dict[str, Any]) -> Dict[str, Any]:
         return {"action_type": "hold"}
 
     # Priority mapping: higher number = more urgent
-    priority = {"cardiac": 3, "trauma": 2, "fire": 1, "false_alarm": 0}
+    priority = {"cardiac": 3, "trauma": 2, "fire": 1}
 
     pending = [c for c in active_calls if c.get("assigned_unit") is None]
     if not pending:
         return {"action_type": "hold"}
 
-    # Sort pending calls by priority (highest first)
-    pending.sort(
-        key=lambda c: priority.get(c.get("reported_type", "trauma"), 1),
-        reverse=True,
-    )
-
-    # Find idle units
     idle = [u for u in unit_statuses if u.get("last_known_status") == "idle"]
     if not idle:
         return {"action_type": "hold"}
@@ -72,35 +64,3 @@ def greedy_action(obs: Dict[str, Any]) -> Dict[str, Any]:
                 }
 
     return best_action if best_action else {"action_type": "hold"}
-
-
-def run_greedy_episode(env_ref, max_steps: int = 80) -> List[Dict[str, Any]]:
-    """Run a full episode using the greedy policy.
-
-    Returns a list of step records, each containing:
-        - step: int
-        - obs: dict (the observation BEFORE the action)
-        - action: dict (the greedy action taken)
-        - events: list[str]
-    """
-    trajectory = []
-    env_ref.reset()
-
-    for step_idx in range(max_steps):
-        obs = env_ref._obs
-        if obs is None or obs.get("done"):
-            break
-
-        action = greedy_action(obs)
-        events_text = env_ref.step(json.dumps(action))
-
-        trajectory.append(
-            {
-                "step": step_idx,
-                "obs": obs,
-                "action": action,
-                "events": events_text.split("\n") if events_text else [],
-            }
-        )
-
-    return trajectory

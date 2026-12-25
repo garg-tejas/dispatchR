@@ -49,7 +49,6 @@ class CallGenerator:
         return current_step + int(delta)
 
     def _sample_panic_modifier(self) -> float:
-        """Sample panic modifier from configured range."""
         low, high = self.panic_range
         return float(self.rng.uniform(low, high))
 
@@ -67,25 +66,21 @@ class CallGenerator:
         self.call_counter += 1
         adversarial_bias = adversarial_bias or {}
 
-        # Determine if ghost call
         is_ghost = self.rng.random() < self.ghost_rate
 
-        # Determine call type
         call_types = ["cardiac", "trauma", "fire"]
         weights = [0.4, 0.35, 0.25]
 
         # Heatwave: double cardiac probability
         if self.heatwave_active > 0:
             weights[0] *= 2.0
-            weights = [w / sum(weights) for w in weights]
 
         # Apply adversarial bias to call type (cardiac, trauma, fire)
         for idx, ctype in enumerate(call_types):
             if ctype in adversarial_bias:
                 weights[idx] *= (1.0 + adversarial_bias[ctype])
         total = sum(weights)
-        if total > 0:
-            weights = [w / total for w in weights]
+        weights = [w / total for w in weights]
 
         call_type = self.rng.choice(call_types, p=weights).item()
         location = int(self.rng.choice(city_nodes))
@@ -102,7 +97,6 @@ class CallGenerator:
         severity_modifier = float(self.rng.uniform(0.8, 1.2))
         effective_deadline = deadline * severity_modifier
 
-        # False alarm
         is_false_alarm = (not is_ghost) and (self.rng.random() < self.false_alarm_rate)
         if is_false_alarm:
             effective_deadline = float("inf")
@@ -120,14 +114,12 @@ class CallGenerator:
         # Ghost calls have perfect mimicry
         if is_ghost:
             caller_tone = self._panic_to_tone(self.rng.uniform(0.8, 1.3))
-            is_false_alarm = False
 
         call = {
             "call_id": self.call_counter,
             "location": location,
             "call_type": call_type,
             "reported_type": call_type,
-            "deadline": deadline,
             "effective_deadline": effective_deadline,
             "time_received": step,
             "time_elapsed": 0,
@@ -135,7 +127,6 @@ class CallGenerator:
             "resolved": False,
             "fatality": False,
             "time_arrived": None,
-            "time_resolved": None,
             "verification": None,
             "dispatch_rewarded": False,
             # Hidden fields
@@ -148,7 +139,7 @@ class CallGenerator:
         self.active_calls.append(call)
         return call
 
-    def tick(self, step: int) -> List[str]:
+    def tick(self, step: int) -> None:
         """Advance active calls by one step. Resolved calls are already removed by resolve_call()."""
         for call in self.active_calls:
             # The clock stops when help reaches the patient, not when the scene clears.
@@ -157,14 +148,12 @@ class CallGenerator:
         # Decrement heatwave countdown per-step (not per-call)
         if self.heatwave_active > 0:
             self.heatwave_active -= 1
-        return []
 
     def resolve_call(self, call_id: int, step: int) -> None:
         """Mark a call as resolved and move it from active to resolved list."""
         for i, call in enumerate(self.active_calls):
             if call["call_id"] == call_id:
                 call["resolved"] = True
-                call["time_resolved"] = step
                 self.resolved_calls.append(call)
                 self.active_calls.pop(i)
                 break

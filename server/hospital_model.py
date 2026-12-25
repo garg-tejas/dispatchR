@@ -16,11 +16,9 @@ class Hospital:
         self.location = location
         self.rng = rng or np.random.default_rng()
         self.capacity = float(self.rng.uniform(0.6, 1.0))  # fraction of beds available
-        self._wait_time_added = 0  # hidden wait time if almost full
 
     def reset(self) -> None:
         self.capacity = float(self.rng.uniform(0.6, 1.0))
-        self._wait_time_added = 0
 
     def reported_status(self) -> str:
         """Return observable status: accepting or on_divert."""
@@ -34,16 +32,6 @@ class Hospital:
                 return "accepting"
             else:
                 return "on_divert"
-
-    def admit(self) -> Dict[str, Any]:
-        """Process patient admission. Returns hidden wait time."""
-        if self.capacity < 0.5:
-            self._wait_time_added = int(self.rng.integers(10, 25))  # 10-25 min wait
-        else:
-            self._wait_time_added = 0
-        # Capacity decreases slightly with each admission
-        self.capacity = max(0.2, self.capacity - self.rng.uniform(0.02, 0.08))
-        return {"wait_time": self._wait_time_added}
 
     def to_observable(self) -> Dict[str, Any]:
         return {

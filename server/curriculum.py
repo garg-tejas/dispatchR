@@ -1,8 +1,6 @@
 """Adaptive curriculum controller for progressive difficulty."""
 
-from typing import Any, Dict, List, Optional
-
-from .constants import CURRICULUM_PHASES
+from typing import List
 
 
 class CurriculumController:
@@ -21,11 +19,6 @@ class CurriculumController:
         self.history_window = history_window
         self.escalate_threshold = escalate_threshold
         self.deescalate_threshold = deescalate_threshold
-
-    def reset(self) -> None:
-        self.phase = "warmup"
-        self.phase_index = 0
-        self.reward_history.clear()
 
     def record_reward(self, reward: float) -> None:
         """Record episode reward for phase tracking."""
@@ -58,7 +51,3 @@ class CurriculumController:
             self.phase = self.phases[self.phase_index]
             self.reward_history.clear()
         return self.phase
-
-    def get_config(self) -> Dict[str, Any]:
-        """Return current phase configuration."""
-        return CURRICULUM_PHASES.get(self.phase, CURRICULUM_PHASES["warmup"])

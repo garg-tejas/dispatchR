@@ -1,6 +1,5 @@
 """The training reward function, its progress report, and the HF Jobs launcher. No GPU, no model."""
 
-import json
 import os
 import subprocess
 import sys

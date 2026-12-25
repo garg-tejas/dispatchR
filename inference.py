@@ -18,7 +18,7 @@ import copy
 import json
 import os
 import warnings
-from typing import Dict, List, Optional
+from typing import Dict
 
 import torch
 
@@ -190,7 +190,6 @@ def main():
             f"fatalities={metrics.get('fatality_count', 0)}"
         )
 
-    # Save results (full JSON)
     os.makedirs(os.path.dirname(args.output) or ".", exist_ok=True)
     with open(args.output, "w") as f:
         json.dump(results, f, indent=2)
@@ -219,7 +218,6 @@ def main():
                     )
         print(f"Saved trajectory to {args.trajectory_file}")
 
-    # Summary stats
     rewards = [r["reward"] for r in results]
     print(f"\nSummary: mean_reward={sum(rewards)/len(rewards):.3f}, min={min(rewards):.3f}, max={max(rewards):.3f}")
 

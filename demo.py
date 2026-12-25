@@ -17,7 +17,6 @@ def print_observation(obs: dict, step: int):
     print(f"STEP {step:2d} | Shift: {obs['step_number']}/{obs['max_steps']}")
     print(f"{'=' * 60}")
 
-    # Units
     print("\n[UNITS]:")
     for u in obs.get("unit_statuses", []):
         call_info = f" -> Call {u['current_call']}" if u.get("current_call") is not None else ""
@@ -25,7 +24,6 @@ def print_observation(obs: dict, step: int):
             f"   Unit {u['unit_id']}: {u['last_known_status']:12s} @ Node {u['last_known_location']:2d}{call_info}"
         )
 
-    # Calls
     calls = obs.get("active_calls", [])
     if calls:
         print("\n[CALLS]:")
@@ -38,14 +36,12 @@ def print_observation(obs: dict, step: int):
     else:
         print("\n[CALLS]: No active calls")
 
-    # Events
     events = obs.get("recent_events", [])
     if events:
         print("\n[EVENTS]:")
         for e in events[-3:]:
             print(f"   * {e}")
 
-    # Mutual aid
     print(f"\n[Mutual Aid Remaining]: {obs['mutual_aid_remaining']}")
 
     # Reward at episode end

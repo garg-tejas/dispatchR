@@ -10,10 +10,7 @@ from typing import Any, Optional
 from openenv.core import Environment
 from openenv.core.env_server.types import State
 
-try:
-    from ..models import DispatchAction, DispatchObservation
-except ImportError:
-    from models import DispatchAction, DispatchObservation
+from models import DispatchAction, DispatchObservation
 
 from .dispatcher_environment import DispatcherEnvironment
 

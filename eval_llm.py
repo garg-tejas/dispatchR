@@ -21,9 +21,8 @@ Output:
 
 import argparse
 import json
-import os
 import time
-from typing import Dict, List, Optional
+from typing import Dict, Optional
 
 import numpy as np
 from transformers import AutoTokenizer
@@ -76,14 +75,12 @@ def run_baseline_batched(
         end_ep = min(start_ep + batch_size, episodes)
         actual_batch = end_ep - start_ep
 
-        # Initialize environments
         envs = []
         for i in range(actual_batch):
             env = DispatchRGRPOEnv(seed=seed + start_ep + i, difficulty=difficulty)
             env.reset(seed=seed + start_ep + i, difficulty=difficulty)
             envs.append(env)
 
-        # Track which envs are still active
         active = list(range(actual_batch))
         batch_episodes = [[] for _ in range(actual_batch)]
 
@@ -91,17 +88,14 @@ def run_baseline_batched(
 
         step_idx = 0
         while active and step_idx < MAX_STEPS:
-            # Collect prompts from active envs
             prompts = []
             for idx in active:
                 obs_text = format_observation(envs[idx]._obs)
                 prompt = build_chat_prompt(tokenizer, SYSTEM_PROMPT, obs_text, enable_thinking=False)
                 prompts.append(prompt)
 
-            # Batched generation via vLLM
             outputs = llm.generate(prompts, sampling_params, lora_request=lora)
 
-            # Step each env and update active list
             new_active = []
             for i, idx in enumerate(active):
                 completion = outputs[i].outputs[0].text
@@ -127,7 +121,6 @@ def run_baseline_batched(
             if step_idx % 20 == 0:
                 print(f"  Step {step_idx}, active envs: {len(active)}")
 
-        # Collect rewards
         for i in range(actual_batch):
             reward = envs[i].reward if envs[i].reward is not None else 0.0
             rewards.append(reward)
@@ -143,7 +136,6 @@ def run_baseline_batched(
             })
             print(f"  Episode {start_ep + i + 1}: reward={reward:.3f} | steps={len(batch_episodes[i])}")
 
-    # Compute stats
     rewards_arr = np.array(rewards)
     action_dist = {k: v / max(1, total_actions) for k, v in action_counts.items()}
     total_parse_failures = sum(e["parse_failures"] for e in episode_details)
@@ -207,12 +199,10 @@ def main():
     print(f"  Max completion length: {args.max_completion_length}")
     print("=" * 60)
 
-    # Load tokenizer
     tokenizer = AutoTokenizer.from_pretrained(args.model, trust_remote_code=True)
     if tokenizer.pad_token is None:
         tokenizer.pad_token = tokenizer.eos_token
 
-    # Load vLLM
     print("\nLoading vLLM...")
     llm = LLM(
         model=args.model,
@@ -223,7 +213,6 @@ def main():
         enable_lora=bool(args.adapter),
     )
 
-    # Run baseline
     t0 = time.time()
     results = run_baseline_batched(
         llm=llm,
@@ -238,7 +227,6 @@ def main():
     results["config"]["model"] = args.model
     elapsed = time.time() - t0
 
-    # Print summary
     print("\n" + "=" * 60)
     print("BASELINE RESULTS")
     print("=" * 60)
@@ -257,7 +245,6 @@ def main():
         print(f"    {action:20s} {pct:6.2%} {bar}")
     print("=" * 60)
 
-    # Save results
     with open(args.output, "w") as f:
         json.dump(results, f, indent=2)
     print(f"\nSaved results to {args.output}")

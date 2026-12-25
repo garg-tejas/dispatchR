@@ -1,7 +1,5 @@
 """Tests for unit state machine and radio delay buffer."""
 
-import pytest
-
 from server.city_graph import CityGraph
 from server.unit_model import RadioDelayBuffer, Unit
 
@@ -27,18 +25,6 @@ def test_unit_moves_to_next_node_after_the_road_travel_time():
     assert u.location == 0
     u.tick(g)
     assert u.location == 1
-
-
-def test_unit_arrives_at_destination():
-    g = CityGraph()
-    u = Unit(0, 0)
-    path = g.path(0, 1)
-    u.dispatch(1, 1, path)
-    for _ in range(10):
-        events = u.tick(g)
-        if u.status == "on_scene":
-            break
-    assert u.status in ["on_scene", "idle"]
 
 
 def test_reroute_changes_call():

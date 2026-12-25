@@ -38,12 +38,10 @@ class EventScheduler:
         ]
         self.triggered_event: Optional[Dict[str, Any]] = None
         self.event_trigger_step: Optional[int] = None
-        self._event_applied = False
 
     def reset(self, event_prob: float = 0.0) -> None:
         self.triggered_event = None
         self.event_trigger_step = None
-        self._event_applied = False
         if self.rng.random() < event_prob:
             template = self.rng.choice(self.event_templates)
             step = int(self.rng.integers(template["min_step"], template["max_step"] + 1))
@@ -61,17 +59,6 @@ class EventScheduler:
             events.append(f"ALERT: {self.triggered_event['description']}")
         return events
 
-    def is_active(self, step: int) -> bool:
-        """Returns True if the city event has triggered by this step."""
-        if self.event_trigger_step is None:
-            return False
-        return step >= self.event_trigger_step
-
-    def get_active_event(self, step: int) -> Optional[Dict[str, Any]]:
-        if self.is_active(step):
-            return self.triggered_event
-        return None
-
     def apply_event(
         self,
         event_name: str,
@@ -81,13 +68,7 @@ class EventScheduler:
         call_generator: Any,
         city_graph: Any = None,
     ) -> List[str]:
-        """Apply the effects of a triggered event.
-
-        Idempotent: calling twice for the same event has no additional effect.
-        """
-        if self._event_applied:
-            return []
-        self._event_applied = True
+        """Apply the effects of a triggered event."""
         events = []
         if event_name == "bridge_collapse":
             # Delay edges crossing between downtown/highway and hills/industrial
@@ -105,11 +86,8 @@ class EventScheduler:
             events.append("Bridge collapse: Route 7 and Central Ave crossings x3")
         elif event_name == "hospital_divert":
             # Force County General on divert
-            if hospital_model.hospitals:
-                hg = hospital_model.hospitals.get(0)
-                if hg:
-                    hg.capacity = 0.1
-                    events.append("County General forced on divert")
+            hospital_model.hospitals[0].capacity = 0.1
+            events.append("County General forced on divert")
         elif event_name == "heatwave":
             # Increase cardiac probability for next 20 steps
             call_generator.heatwave_active = 20

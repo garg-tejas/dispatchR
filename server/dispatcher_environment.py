@@ -57,7 +57,6 @@ class DispatcherEnvironment:
         self._episode_ended = False
         self.adversarial_designer = AdversarialCityDesigner(rng=self.rng)
         self.curriculum = CurriculumController()
-        self._use_internal_curriculum = True  # Set False when CLI manages curriculum
 
         # Radio delay: track last known status per unit (unit_id -> status dict)
         self._last_known_statuses: Dict[int, Dict[str, Any]] = {}
@@ -127,7 +126,6 @@ class DispatcherEnvironment:
         self._last_known_statuses.clear()
         self._state = State(episode_id=str(uuid4()), step_count=0)
 
-        # Reset subsystems
         self.city_graph.reset()
         self.units = [Unit(**u) for u in DEFAULT_UNITS]
         self.call_generator.reset(difficulty)
@@ -155,27 +153,23 @@ class DispatcherEnvironment:
         # Configure events from curriculum
         self.event_scheduler.reset(event_prob=phase["event_prob"])
 
-        # Schedule first call
         self._next_call_step = self.call_generator.next_call_time(0)
 
         self._held_events.clear()
         self._coverage_total = 0.0
         self.last_result = {}
 
-        # Reset validity tracking
         self._valid_action_count = 0
         self._invalid_action_count = 0
         self._hold_count = 0
         self._dispatch_count = 0
 
-        # Reset per-step reward accumulator
         self._step_reward_accumulator = 0.0
 
         # Seed last known statuses with initial unit states
         for u in self.units:
             self._confirm_status(u)
 
-        # Initial observation
         return self._build_observation(reward=0.0)
 
     def set_full_visibility(self, enabled: bool = True) -> None:
@@ -209,7 +203,6 @@ class DispatcherEnvironment:
             if action_type == "dispatch":
                 self._dispatch_count += 1
 
-        # Advance units
         for unit in self.units:
             call_id = unit.current_call
             before = unit.status
@@ -231,34 +224,26 @@ class DispatcherEnvironment:
         for status in released:
             self._last_known_statuses[status["unit_id"]] = status
 
-        # Advance calls
-        call_events = self.call_generator.tick(self.step_count)
-        events.extend(call_events)
+        self.call_generator.tick(self.step_count)
 
-        # Generate new calls if due
         if self.step_count >= self._next_call_step:
             bias = self.adversarial_designer.get_bias()
             call = self.call_generator.generate_call(self.step_count, self.city_graph.nodes(), adversarial_bias=bias)
             events.append(f"New call: {call['reported_type']} at Node {call['location']}. Caller: {call['caller_tone']}.")
             self._next_call_step = self.call_generator.next_call_time(self.step_count)
 
-        # Check city events
         event_alerts = self.event_scheduler.check(self.step_count)
         if event_alerts:
             events.extend(event_alerts)
-            active_event = self.event_scheduler.get_active_event(self.step_count)
-            if active_event:
-                event_effects = self.event_scheduler.apply_event(
-                    active_event["name"],
-                    self.units,
-                    self.traffic_model,
-                    self.hospital_model,
-                    self.call_generator,
-                    self.city_graph,
-                )
-                events.extend(event_effects)
+            events.extend(self.event_scheduler.apply_event(
+                self.event_scheduler.triggered_event["name"],
+                self.units,
+                self.traffic_model,
+                self.hospital_model,
+                self.call_generator,
+                self.city_graph,
+            ))
 
-        # Process mutual aid arrivals
         new_arrivals = []
         for aid in self._mutual_aid_arrivals:
             aid["arrival_step"] -= 1
@@ -279,7 +264,6 @@ class DispatcherEnvironment:
 
         self._coverage_total += self._compute_coverage()
 
-        # Check episode end
         done = False
         reward = None
         if self.step_count >= MAX_STEPS:
@@ -296,20 +280,12 @@ class DispatcherEnvironment:
             self.last_result = result
 
             # Update curriculum and adversarial designer
-            # Skip internal curriculum when training script manages difficulty externally
-            if self._use_internal_curriculum:
-                self.curriculum.record_reward(reward)
-                self.curriculum.update_phase()
-            active_event = self.event_scheduler.triggered_event
-            event_name = active_event["name"] if active_event else None
+            self.curriculum.record_reward(reward)
+            self.curriculum.update_phase()
             # Tag calls with zones for adversarial tracking
             for call in gt["calls"]:
                 call["zone"] = NODE_ZONES.get(call["location"], "unknown")
-            self.adversarial_designer.record_episode(
-                calls=gt["calls"],
-                fatalities=result["fatalities"],
-                event_name=event_name,
-            )
+            self.adversarial_designer.record_episode(gt["calls"])
 
         obs = self._build_observation(reward=reward, done=done, events=events)
         return obs

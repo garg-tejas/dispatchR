@@ -75,35 +75,12 @@ class Unit:
         self.path_remaining: List[int] = []
         self.time_on_scene: int = 0
         self.time_returning: int = 0
-        self.total_travel_time: int = 0
-        self.total_distance: int = 0  # roads completed
         self.breakdown_timer: int = 0
         self._delay_timer: int = 0  # reliability delay (flat tire, wrong turn)
         self._edge_remaining: float = 0.0  # minutes left on the current road
 
-    def to_dict(self) -> Dict[str, Any]:
-        return {
-            "unit_id": self.unit_id,
-            "location": self.location,
-            "speed": self.speed,
-            "reliability": self.reliability,
-            "status": self.status,
-            "current_call": self.current_call,
-            "current_call_type": self.current_call_type,
-            "target_node": self.target_node,
-            "path_remaining": self.path_remaining.copy(),
-            "time_on_scene": self.time_on_scene,
-            "time_returning": self.time_returning,
-            "total_travel_time": self.total_travel_time,
-            "total_distance": self.total_distance,
-            "breakdown_timer": self.breakdown_timer,
-        }
-
     def is_available(self) -> bool:
         return self.status == "idle"
-
-    def is_active(self) -> bool:
-        return self.status != "out_of_service"
 
     def _set_route(self, target_node: int, path: List[int]) -> None:
         self.status = "en_route"
@@ -113,7 +90,6 @@ class Unit:
         self._delay_timer = 0
 
     def dispatch(self, call_id: int, target_node: int, path: List[int], call_type: str = "trauma") -> None:
-        """Dispatch unit to a call."""
         self._set_route(target_node, path)
         self.current_call = call_id
         self.current_call_type = call_type
@@ -199,10 +175,8 @@ class Unit:
                 edge = city_graph.graph.get_edge_data(self.location, self.path_remaining[0]) or {}
                 self._edge_remaining = edge.get("weight", 1) / self.speed
             self._edge_remaining -= 1
-            self.total_travel_time += 1
             if self._edge_remaining <= 0:
                 self.location = self.path_remaining.pop(0)
-                self.total_distance += 1
                 if not self.path_remaining:
                     events.append(self._arrive())
 

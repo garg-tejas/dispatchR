@@ -1,7 +1,6 @@
-import numpy as np
 """Tests for call generator with panic bias, false alarms, and ghost calls."""
 
-import pytest
+import numpy as np
 
 from server.call_generator import CallGenerator
 

@@ -42,20 +42,17 @@ def measure_batched(
         env.reset()
 
     lengths = []
-    rewards = []
     active = list(range(episodes))
 
     for step_idx in range(80):  # MAX_STEPS
         if not active:
             break
 
-        # Build one batch of all active prompts
         prompts = []
         for idx in active:
             obs_text = format_observation(envs[idx]._obs)
             prompts.append(build_chat_prompt(tokenizer, SYSTEM_PROMPT, obs_text))
 
-        # Single batched inference call for all active envs
         completions = generate_fn(prompts, max_new_tokens)
 
         for i, idx in enumerate(active):

@@ -1,7 +1,5 @@
 """Tests for dispatcher environment lifecycle."""
 
-import pytest
-
 from server.dispatcher_environment import DispatcherEnvironment
 
 
@@ -29,10 +27,9 @@ def test_environment_dispatch():
         obs = env.step({"action_type": "hold"})
         if obs["active_calls"]:
             break
-    if obs["active_calls"]:
-        call_id = obs["active_calls"][0]["call_id"]
-        obs = env.step({"action_type": "dispatch", "unit_id": 0, "call_id": call_id})
-        assert any("Dispatched" in e for e in obs["recent_events"])
+    call_id = obs["active_calls"][0]["call_id"]
+    obs = env.step({"action_type": "dispatch", "unit_id": 0, "call_id": call_id})
+    assert any("Dispatched" in e for e in obs["recent_events"])
 
 
 def test_environment_log():
@@ -50,10 +47,9 @@ def test_environment_verify():
         obs = env.step({"action_type": "hold"})
         if obs["active_calls"]:
             break
-    if obs["active_calls"]:
-        call_id = obs["active_calls"][0]["call_id"]
-        obs = env.step({"action_type": "verify", "call_id": call_id})
-        assert any("Verified" in e for e in obs["recent_events"])
+    call_id = obs["active_calls"][0]["call_id"]
+    obs = env.step({"action_type": "verify", "call_id": call_id})
+    assert any("Verified" in e for e in obs["recent_events"])
 
 
 def test_environment_episode_ends_at_max_steps():
