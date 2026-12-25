@@ -17,14 +17,8 @@ class LogManager:
         self._entries.append(note)
 
     def get_log(self) -> str:
-        """Return the full log as a markdown-like string."""
-        if not self._entries:
-            return "# Dispatch Log\n\n(No entries yet.)\n"
-        lines = ["# Dispatch Log\n"]
-        for i, entry in enumerate(self._entries, 1):
-            lines.append(f"{i}. {entry}")
-        lines.append("")
-        return "\n".join(lines)
+        """Return the numbered entries, one per line. Empty until something is logged."""
+        return "\n".join(f"{i}. {entry}" for i, entry in enumerate(self._entries, 1))
 
     def get_entries(self) -> List[str]:
         return self._entries.copy()

@@ -449,10 +449,7 @@ class TrainingPlotter:
 
         # Loss
         ax = axes[1]
-        losses = [(batches[i], r["loss"]) for i, r in enumerate(records) if r["loss"] > 0]
-        if losses:
-            xs, ys = zip(*losses)
-            ax.plot(xs, ys, color="#EF4444", linewidth=1.5, marker="o", markersize=3)
+        ax.plot(batches, [r["loss"] for r in records], color="#EF4444", linewidth=1.5, marker="o", markersize=3)
         ax.set_xlabel("Batch")
         ax.set_ylabel("GRPO Loss")
         ax.set_title("Loss Curve")

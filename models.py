@@ -21,7 +21,7 @@ class CallSummary(BaseModel):
 
     call_id: int = Field(..., description="Unique call identifier")
     location: int = Field(..., description="Node ID where the call originated")
-    reported_type: str = Field(..., description="Reported emergency type: cardiac, trauma, fire, false_alarm")
+    reported_type: str = Field(..., description="Reported emergency type: cardiac, trauma, fire. False alarms report one of these too")
     caller_tone: str = Field(default="calm", description="Caller tone: calm, agitated, screaming")
     time_elapsed: int = Field(default=0, description="Minutes since call was received")
     assigned_unit: Optional[int] = Field(default=None, description="Unit ID assigned to this call, if any")

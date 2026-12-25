@@ -71,4 +71,5 @@ class HospitalModel:
         return [h.to_observable() for h in self.hospitals.values()]
 
     def get_hospital(self, hospital_id: int) -> Optional[Hospital]:
-        return self.hospitals.get(hospital_id)
+        # Compared by value: a model may send any JSON type as the id
+        return next((h for h in self.hospitals.values() if h.hospital_id == hospital_id), None)

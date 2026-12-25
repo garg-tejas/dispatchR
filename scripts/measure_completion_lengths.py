@@ -174,13 +174,12 @@ def main():
         model = AutoModelForCausalLM.from_pretrained(
             args.model,
             torch_dtype=torch.bfloat16,
-            device_map="auto" if args.device == "cuda" else None,
+            device_map="auto" if args.device == "cuda" else args.device,
             trust_remote_code=True,
         )
-        if args.device == "cpu":
-            model = model.to("cpu")
         if tokenizer.pad_token is None:
             tokenizer.pad_token = tokenizer.eos_token
+        tokenizer.padding_side = "left"  # every completion then starts at the same column
         model.eval()
         device = next(model.parameters()).device
 
@@ -203,12 +202,8 @@ def main():
                     pad_token_id=tokenizer.pad_token_id,
                     eos_token_id=tokenizer.eos_token_id,
                 )
-            prompt_lens = inputs.attention_mask.sum(dim=1).tolist()
-            completions = []
-            for i in range(len(prompts)):
-                gen_ids = outputs[i][prompt_lens[i]:]
-                completions.append(tokenizer.decode(gen_ids, skip_special_tokens=True))
-            return completions
+            prompt_width = inputs.input_ids.shape[1]
+            return tokenizer.batch_decode(outputs[:, prompt_width:], skip_special_tokens=True)
 
         generate_fn = _generate
 

@@ -223,3 +223,43 @@ def test_response_score_is_reported_after_the_episode():
     env, _ = play(greedy_action, 3, "learning")
     truth = env.get_ground_truth()
     assert truth["response_score"] == env.last_result["response_score"]
+
+
+# ── Bugs found in the code audit ─────────────────────────────────────────────
+
+
+@pytest.mark.parametrize("bad", [[0], {"id": 0}, "0", 99, None])
+@pytest.mark.parametrize("kind", ["divert", "dispatch", "reroute", "stage", "verify", "log"])
+def test_any_json_value_in_an_action_is_invalid_not_a_crash(kind, bad):
+    env = quiet_env()
+    env.step({"action_type": kind, "unit_id": bad, "call_id": bad, "location_node": bad, "hospital_id": bad, "note": [1]})
+    assert env._invalid_action_count == 1
+
+
+def test_unit_silent_from_the_first_step_is_shown_as_stale():
+    env = DispatcherEnvironment(seed=0)
+    env.reset("warmup")
+    env.radio_buffer.delay_prob = 1.0
+    obs = env.step(HOLD)
+    assert [u["last_update_step"] for u in obs["unit_statuses"]] == [0] * 6
+
+
+def test_seed_does_not_depend_on_earlier_episodes():
+    def calls(env):
+        env.reseed(7)
+        obs = env.reset("expert")
+        while not obs["done"]:
+            obs = env.step(HOLD)
+        return env.get_ground_truth()["calls"]
+
+    env = DispatcherEnvironment(seed=0)
+    fresh = calls(env)  # every patient dies, so the designer learns a bias
+    assert env.adversarial_designer.get_bias()
+    assert calls(env) == fresh
+
+
+def test_dispatch_log_appears_in_the_prompt_only_once_used():
+    env = quiet_env()
+    assert "Dispatch Log" not in format_observation(env.step(HOLD))
+    text = format_observation(env.step({"action_type": "log", "note": "Unit 3 DOWN"}))
+    assert "## Dispatch Log\n- 1. Unit 3 DOWN\n" in text

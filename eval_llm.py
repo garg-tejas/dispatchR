@@ -106,9 +106,9 @@ def run_baseline_batched(
             for i, idx in enumerate(active):
                 completion = outputs[i].outputs[0].text
                 parsed = envs[idx]._parse_action(completion)
-                envs[idx].step(completion)
+                envs[idx].step(parsed)
 
-                atype = parsed.get("action_type", "hold")
+                atype = str(parsed["action_type"])
                 action_counts[atype] = action_counts.get(atype, 0) + 1
                 total_actions += 1
 

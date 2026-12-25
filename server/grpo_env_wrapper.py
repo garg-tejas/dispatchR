@@ -13,6 +13,16 @@ from .dispatcher_environment import DispatcherEnvironment
 from .prompt_utils import format_observation
 
 
+# Integer arguments of each action in function-call form, e.g. dispatch(unit_id=1, call_id=2)
+_CALL_SYNTAX = {
+    "dispatch": ("unit_id", "call_id"),
+    "reroute": ("unit_id", "call_id"),
+    "stage": ("unit_id", "location_node"),
+    "divert": ("unit_id", "hospital_id"),
+    "verify": ("call_id",),
+}
+
+
 class DispatchRGRPOEnv:
     """Wrapper that exposes DispatchR as a tool-using environment for TRL GRPO.
 
@@ -82,7 +92,7 @@ class DispatchRGRPOEnv:
         elif atype == "request_mutual_aid":
             act_str = "mutual_aid"
         elif atype == "log":
-            act_str = f'log:"{action.get("note","")[:20]}"'
+            act_str = f'log:"{str(action.get("note", ""))[:20]}"'
         else:
             act_str = str(atype)
 
@@ -172,58 +182,21 @@ class DispatchRGRPOEnv:
 
         # Qwen3/3.5 puts reasoning first and the action at the END.
         # Look at the last non-empty line to find the actual action.
-        lines = [ln.strip() for ln in text.splitlines() if ln.strip()]
-        action_line = lines[-1] if lines else text.strip()
-        lower = action_line.lower()
+        action_line = [ln.strip() for ln in text.splitlines() if ln.strip()][-1]
+        for name, args in _CALL_SYNTAX.items():
+            pattern = rf"{name}\s*\(\s*" + r"\s*,\s*".join(rf"{arg}\s*=\s*(\d+)" for arg in args) + r"\s*\)"
+            m = re.match(pattern, action_line, flags=re.IGNORECASE)
+            if m:
+                return {"action_type": name, **dict(zip(args, map(int, m.groups())))}
 
-        # dispatch(unit_id=1, call_id=2)
-        m = re.match(
-            r"dispatch\s*\(\s*unit_id\s*=\s*(\d+)\s*,\s*call_id\s*=\s*(\d+)\s*\)",
-            lower,
-        )
-        if m:
-            return {"action_type": "dispatch", "unit_id": int(m.group(1)), "call_id": int(m.group(2))}
-
-        # reroute(unit_id=1, call_id=2)
-        m = re.match(
-            r"reroute\s*\(\s*unit_id\s*=\s*(\d+)\s*,\s*call_id\s*=\s*(\d+)\s*\)",
-            lower,
-        )
-        if m:
-            return {"action_type": "reroute", "unit_id": int(m.group(1)), "call_id": int(m.group(2))}
-
-        # stage(unit_id=0, location_node=5)
-        m = re.match(
-            r"stage\s*\(\s*unit_id\s*=\s*(\d+)\s*,\s*location_node\s*=\s*(\d+)\s*\)",
-            lower,
-        )
-        if m:
-            return {"action_type": "stage", "unit_id": int(m.group(1)), "location_node": int(m.group(2))}
-
-        # divert(unit_id=1, hospital_id=0)
-        m = re.match(
-            r"divert\s*\(\s*unit_id\s*=\s*(\d+)\s*,\s*hospital_id\s*=\s*(\d+)\s*\)",
-            lower,
-        )
-        if m:
-            return {"action_type": "divert", "unit_id": int(m.group(1)), "hospital_id": int(m.group(2))}
-
-        # verify(call_id=3)
-        m = re.match(r"verify\s*\(\s*call_id\s*=\s*(\d+)\s*\)", lower)
-        if m:
-            return {"action_type": "verify", "call_id": int(m.group(1))}
-
-        # log(note="...")
-        m = re.match(r'log\s*\(\s*note\s*=\s*"([^"]*)"\s*\)', lower)
+        m = re.match(r'log\s*\(\s*note\s*=\s*"([^"]*)"\s*\)', action_line, flags=re.IGNORECASE)
         if m:
             return {"action_type": "log", "note": m.group(1)}
 
-        # hold() or just "hold"
-        if lower.startswith("hold") or lower.startswith("wait"):
+        lower = action_line.lower()
+        if lower.startswith(("hold", "wait")):
             return {"action_type": "hold"}
-
-        # request_mutual_aid()
-        if lower.startswith("request_mutual_aid") or lower.startswith("mutual_aid"):
+        if lower.startswith(("request_mutual_aid", "mutual_aid")):
             return {"action_type": "request_mutual_aid"}
 
         # Not an action. The environment scores it as invalid.

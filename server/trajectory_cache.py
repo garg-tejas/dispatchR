@@ -19,9 +19,10 @@ We do NOT store full observations in the cache to keep file size reasonable.
 Observations are cheaply recomputed by replaying cached actions.
 """
 
+import hashlib
 import json
 import os
-from concurrent.futures import ProcessPoolExecutor, as_completed
+from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -81,20 +82,18 @@ def build_trajectory_cache(
     print(f"[Cache] Building {n_seeds} greedy trajectories (difficulty={difficulty})...")
     print(f"[Cache] Workers: {num_workers}")
 
-    with open(output_path, "w", encoding="utf-8") as f:
+    # Written under a temporary name, so an interrupted build is never mistaken for a cache
+    partial_path = f"{output_path}.partial"
+    with open(partial_path, "w", encoding="utf-8") as f:
         if num_workers <= 1:
             # Sequential (useful for debugging)
             for task in tasks:
-                episode = _run_single_episode(task)
-                f.write(json.dumps(episode) + "\n")
-                f.flush()
+                f.write(json.dumps(_run_single_episode(task)) + "\n")
         else:
             with ProcessPoolExecutor(max_workers=num_workers) as executor:
-                futures = {executor.submit(_run_single_episode, t): t for t in tasks}
-                for future in as_completed(futures):
-                    episode = future.result()
+                for episode in executor.map(_run_single_episode, tasks):
                     f.write(json.dumps(episode) + "\n")
-                    f.flush()
+    os.replace(partial_path, output_path)
 
     print(f"[Cache] Saved to {output_path}")
     return output_path
@@ -215,9 +214,12 @@ def replay_steps(env_ref, cached_steps: List[Dict[str, Any]], up_to_step: int) -
 
 
 def get_cache_path(cache_dir: str, difficulty: str, n_seeds: int) -> str:
-    """Return standard cache file path."""
+    """Return the cache file path. It names the simulator version, whose replay it depends on."""
+    source = hashlib.sha256()
+    for path in sorted(Path(__file__).parent.glob("*.py")):
+        source.update(path.read_bytes())
     return os.path.join(
-        cache_dir, f"trajectories_{difficulty}_{n_seeds}seeds.jsonl"
+        cache_dir, f"trajectories_{difficulty}_{n_seeds}seeds_{source.hexdigest()[:10]}.jsonl"
     )
 
 

@@ -1,6 +1,6 @@
 """Run inference with a trained DispatchR checkpoint.
 
-Uses the same prompt format and stepping logic as train_grpo.py.
+Uses the same prompt format and stepping logic as train_trl_grpo.py.
 
 Usage:
     python inference.py --model-path ./outputs/trl_grpo/final --episodes 10 --difficulty expert
@@ -79,11 +79,8 @@ def run_episode(
         prompt = build_chat_prompt(tokenizer, SYSTEM_PROMPT, obs_text)
         completion = generate_action(model, tokenizer, prompt, max_new_tokens, device)
 
-        # Step the environment (wrapper parses completion internally)
-        result = env.step(completion)
-
-        # Parse what action was actually taken
         parsed = env._parse_action(completion)
+        result = env.step(parsed)
 
         steps_data.append(
             {
@@ -160,11 +157,9 @@ def main():
         model = AutoModelForCausalLM.from_pretrained(
             args.model_path,
             torch_dtype=torch.bfloat16,
-            device_map="auto" if args.device == "cuda" else None,
+            device_map="auto" if args.device == "cuda" else args.device,
             trust_remote_code=True,
         )
-        if args.device == "cpu":
-            model = model.to("cpu")
 
     if tokenizer.pad_token is None:
         tokenizer.pad_token = tokenizer.eos_token

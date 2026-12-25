@@ -11,6 +11,8 @@ from server.grpo_env_wrapper import DispatchRGRPOEnv
      {"action_type": "dispatch", "unit_id": 2, "call_id": 1}),
     ("reasoning...\nstage(unit_id=0, location_node=5)",
      {"action_type": "stage", "unit_id": 0, "location_node": 5}),
+    ("Divert( unit_id = 1 , hospital_id = 0 )", {"action_type": "divert", "unit_id": 1, "hospital_id": 0}),
+    ('LOG(note="Unit 3 DOWN")', {"action_type": "log", "note": "Unit 3 DOWN"}),
 ])
 def test_parses_actions(text, expected):
     env = DispatchRGRPOEnv(seed=0)

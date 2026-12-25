@@ -85,6 +85,14 @@ class DispatcherEnvironment:
         """Reseed every sub-component for deterministic replay."""
         self.rng = np.random.default_rng(seed)
         self._split_streams()
+        # Past failures bias new calls, which would make a seed depend on history
+        self.adversarial_designer.reset()
+
+    def _confirm_status(self, unit: Unit) -> None:
+        """Record what dispatch knows about a unit right now."""
+        self._last_known_statuses[unit.unit_id] = {
+            **unit.get_observable_status(), "confirmed_at_step": self.step_count
+        }
 
     def _split_streams(self) -> None:
         """Give each subsystem its own random stream.
@@ -165,7 +173,7 @@ class DispatcherEnvironment:
 
         # Seed last known statuses with initial unit states
         for u in self.units:
-            self._last_known_statuses[u.unit_id] = u.get_observable_status()
+            self._confirm_status(u)
 
         # Initial observation
         return self._build_observation(reward=0.0)
@@ -175,7 +183,7 @@ class DispatcherEnvironment:
         if enabled:
             self.radio_buffer.delay_prob = 0.0
             for u in self.units:
-                self._last_known_statuses[u.unit_id] = u.get_observable_status()
+                self._confirm_status(u)
         else:
             self.radio_buffer.delay_prob = RADIO_DELAY_PROB
 
@@ -257,7 +265,7 @@ class DispatcherEnvironment:
             if aid["arrival_step"] <= 0:
                 new_unit = Unit(**aid["unit_config"])
                 self.units.append(new_unit)
-                self._last_known_statuses[new_unit.unit_id] = new_unit.get_observable_status()
+                self._confirm_status(new_unit)
                 events.append(f"Mutual aid Unit {new_unit.unit_id} arrived and is idle")
             else:
                 new_arrivals.append(aid)
@@ -430,14 +438,13 @@ class DispatcherEnvironment:
 
         unit_statuses = []
         for u in self.units:
-            # Use last known status from radio buffer if available, else current
-            known = self._last_known_statuses.get(u.unit_id, u.get_observable_status())
+            known = self._last_known_statuses[u.unit_id]
             unit_statuses.append({
                 "unit_id": known["unit_id"],
                 "last_known_location": known["last_known_location"],
                 "last_known_status": known["last_known_status"],
                 "current_call": known["current_call"],
-                "last_update_step": known.get("confirmed_at_step", self.step_count),
+                "last_update_step": known["confirmed_at_step"],
             })
 
         obs = {
