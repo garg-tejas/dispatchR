@@ -191,7 +191,7 @@ DispatchR maps to **three themes simultaneously**, maximizing the innovation sco
 - `state` → `State(episode_id, step_count)`
 - `get_ground_truth()` → full episode metrics for analysis (in Python, not over the API)
 
-Deploy to Hugging Face Spaces with `openenv push`.
+Deploy to Hugging Face Spaces with `openenv push`. The [hosted Space](https://huggingface.co/spaces/ggtejas/dispatcher) runs the current environment, with the fixes above.
 
 After each episode, `get_ground_truth()` exposes outcome metrics that let judges, or anyone else, verify that improvement is real and not just reward hacking. For the episode in the animation above:
 
@@ -362,7 +362,6 @@ python inference.py --model-path ./outputs/trl_grpo/final --episodes 3 --traject
 - The model occasionally echoes the prompt instead of choosing an action. The explicit examples in the prompt reduce this, and it now counts as an invalid action.
 - Hospital status is reported but does not affect patient outcomes.
 - The city, deadlines and call rates are hand-designed, not fitted to real dispatch data.
-- The [hosted Space](https://huggingface.co/spaces/ggtejas/dispatcher) still runs the hackathon version until it is redeployed.
 
 ## Team
 
